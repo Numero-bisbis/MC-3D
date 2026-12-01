@@ -857,7 +857,7 @@
    ]
   ]
  ],
- "triangles": 5251797,
+ "triangles": 5338405,
  "tunnel": true,
  "drive": {
   "file": "monte-carlo-drive.png",
@@ -883,29 +883,29 @@
    ]
   ]
  },
- "buildings": 1025,
+ "buildings": 1023,
  "dropped": 8,
  "rooftop": 113,
  "roof_plants": 107,
- "levels": 1027,
+ "levels": 1025,
  "towers": 8,
  "trees": 7137,
  "yachts": 954,
- "real_floors": 278,
+ "real_floors": 277,
  "styles": [
   333,
   85,
   7,
   177,
   187,
-  160,
+  159,
   1,
-  50,
+  49,
   23
  ],
  "buildings_in_france": 4355,
- "balconies": 1076,
- "shop_buildings": 202,
+ "balconies": 1071,
+ "shop_buildings": 201,
  "casino_halls": 6,
  "verandas": 3,
  "rascasse": {
@@ -914,7 +914,7 @@
   "ground": 1.8,
   "eave": 8.2
  },
- "landmarks": 12,
+ "landmarks": 14,
  "heracles_wings": {
   "south": {
    "base": 3.59,
@@ -970,6 +970,17 @@
   "windows": 46
  },
  "hdp": 1,
+ "conseil_national": {
+  "storeys_glazed": 832,
+  "base": 46.0
+ },
+ "yc_sign_w": 6.7,
+ "yc_tables": 35,
+ "yacht_club": {
+  "panes": 679,
+  "rail_posts": 942,
+  "decks": 6
+ },
  "mareterra_slabs": 139,
  "forum_tiers": [
   12.4,
@@ -977,8 +988,8 @@
   20.7
  ],
  "photo_facade_colours": 56,
- "photo_facade_types": 39,
- "photo_roofs": 976,
+ "photo_facade_types": 38,
+ "photo_roofs": 974,
  "photo_lean": [
   3.3306690738754696e-16,
   -0.029999999999999694
@@ -1007,7 +1018,7 @@
  "heliport_tris": 33149,
  "heliport_m2": 4036,
  "west_quay_wall_m": 3419,
- "tunnel_portals": 49,
+ "tunnel_portals": 48,
  "road_m": 119305,
  "kerb_m": 99343,
  "lamps": 2717,
@@ -1075,7 +1086,7 @@
   "arches": 6,
   "ramps": 2
  },
- "ne_tip_bushes": 220,
+ "ne_tip_bushes": 229,
  "solarium_tiers": 6,
  "solarium_m": 143.0,
  "digue_m": 348.6,
@@ -1087,9 +1098,9 @@
  "gastaud_olives": 10,
  "gastaud_statue": 1,
  "conda_orange_trees": 67,
- "park_lawn_m2": 93759,
+ "park_lawn_m2": 93775,
  "park_path_m2": 21335,
- "park_bed_m2": 71546,
+ "park_bed_m2": 71554,
  "park_flowers_m2": 2462,
  "park_paved_m2": 4534,
  "parks": 48,
@@ -1102,8 +1113,8 @@
   "harbour": 50628,
   "photo roofs": 0
  },
- "roof_kit": 3202,
- "roof_texels_per_m": 3.8,
+ "roof_kit": 3189,
+ "roof_texels_per_m": 3.81,
  "sources": [
   "IGN LiDAR HD MNT/MNS (Etalab 2.0)",
   "IGN BD TOPO (Etalab 2.0)",
