@@ -1223,11 +1223,13 @@
         tube.show = active;
         scene.primitives.add(tube);
       }
-      // The open-data globe stays around the set, but not inside it.
-      const ring = meta.clip.map(([lon, lat]) => Cesium.Cartesian3.fromDegrees(lon, lat));
+      // The open-data globe stays around the set, but not inside it: the
+      // set is Monaco, so the globe shows France past the border.
+      const rings = (meta.clip_rings || [meta.clip])
+        .map((r) => r.map(([lon, lat]) => Cesium.Cartesian3.fromDegrees(lon, lat)));
       if (Cesium.ClippingPolygonCollection && Cesium.ClippingPolygonCollection.isSupported(scene)) {
         clip = new Cesium.ClippingPolygonCollection({
-          polygons: [new Cesium.ClippingPolygon({ positions: ring })],
+          polygons: rings.map((positions) => new Cesium.ClippingPolygon({ positions })),
           enabled: false,
         });
         scene.globe.clippingPolygons = clip;

@@ -90,8 +90,9 @@ OUT = ROOT / "viewer" / "filmset"
 # Fontvieille (Stade Louis II, the Chapiteau, its port) to the south-west.
 # Lambert-93 metres (a square). X0 and Y0 move by multiples of the 3 m
 # ground grid, or the lap's ground shifts under the road.
-X0, Y0, X1, Y1 = 1055100, 6301552, 1057548, 6304000
-ORTHO_TILES = 3                     # 20 cm photo: ORTHO_TILES x ORTHO_TILES tiles of 3840 px
+X0, Y0, X1, Y1 = 1055100, 6301552, 1058358, 6304810
+ORTHO_TILES = 4                     # 20 cm photo: ORTHO_TILES x ORTHO_TILES tiles of 3840 px
+RASTER_TILES = 2                    # 50 cm LiDAR and photo: the WMS caps images at 5010 px
 RES = 0.5
 ORIGIN = (7.4280, 43.7395)          # Casino square: the model's 0,0
 GEOID_N = 48.9                      # same as viewer/main.js
@@ -133,13 +134,6 @@ def fetch():
     lon0, lat0 = to_lonlat(np.array([X0 - 50]), np.array([Y0 - 50]))
     lon1, lat1 = to_lonlat(np.array([X1 + 50]), np.array([Y1 + 50]))
     urls = {
-        "mnt.tif": lid.format(w=WMS, k="MNT", b=b, n=n),
-        "mns.tif": lid.format(w=WMS, k="MNS", b=b, n=n),
-        "ortho.jpg": (f"{WMS}?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=ORTHOIMAGERY.ORTHOPHOTOS"
-                      f"&STYLES=&FORMAT=image/jpeg&CRS=EPSG:2154&BBOX={b}&WIDTH={n}&HEIGHT={n}"),
-        "bdtopo.json": ("https://data.geopf.fr/wfs/ows?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature"
-                        "&TYPENAMES=BDTOPO_V3:batiment&OUTPUTFORMAT=application/json&SRSNAME=EPSG:2154"
-                        f"&COUNT=5000&BBOX={b},EPSG:2154"),
         # Dated places around the square (year built, style, floors).
         "wikidata.json": "https://query.wikidata.org/sparql?format=json&query=" + urllib.parse.quote(WD_QUERY),
     }
@@ -160,14 +154,68 @@ def fetch():
         print("fetch", name)
         out.write_bytes(_get(url))
         time.sleep(1.2)
+    # The LiDAR and the 50 cm photo: the WMS caps an image at 5010 px, so
+    # they come in RASTER_TILES x RASTER_TILES pieces, stitched here.
+    k = n // RASTER_TILES
+    step = (X1 - X0) / RASTER_TILES
+    for name, layer in (("mnt.tif", "MNT"), ("mns.tif", "MNS"), ("ortho.jpg", None)):
+        out = RAW / name
+        if out.exists() and out.stat().st_size > 1000:
+            continue
+        rows = []
+        for j in range(RASTER_TILES - 1, -1, -1):         # north first
+            row = []
+            for i in range(RASTER_TILES):
+                bb = f"{X0 + step * i},{Y0 + step * j},{X0 + step * (i + 1)},{Y0 + step * (j + 1)}"
+                part = RAW / f"{name}.{i}{j}"
+                if not (part.exists() and part.stat().st_size > 1000):
+                    print("fetch", part.name)
+                    url = (lid.format(w=WMS, k=layer, b=bb, n=k) if layer else
+                           f"{WMS}?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=ORTHOIMAGERY.ORTHOPHOTOS"
+                           f"&STYLES=&FORMAT=image/jpeg&CRS=EPSG:2154&BBOX={bb}&WIDTH={k}&HEIGHT={k}")
+                    part.write_bytes(_get(url))
+                    time.sleep(1.2)
+                if layer:
+                    import tifffile
+                    row.append(tifffile.imread(part).astype(np.float32))
+                else:
+                    row.append(np.array(Image.open(part).convert("RGB")))
+            rows.append(np.concatenate(row, 1))
+        a = np.concatenate(rows, 0)
+        if layer:
+            import tifffile
+            tifffile.imwrite(out, a)
+        else:
+            Image.fromarray(a).save(out, quality=95)
+    # BD TOPO buildings: the WFS gives 5000 at a time.
+    out = RAW / "bdtopo.json"
+    if not (out.exists() and out.stat().st_size > 1000):
+        feats_, start = [], 0
+        while True:
+            print("fetch bdtopo.json from", start)
+            page = json.loads(_get("https://data.geopf.fr/wfs/ows?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature"
+                                   "&TYPENAMES=BDTOPO_V3:batiment&OUTPUTFORMAT=application/json&SRSNAME=EPSG:2154"
+                                   f"&COUNT=5000&STARTINDEX={start}&SORTBY=cleabs&BBOX={b},EPSG:2154"))["features"]
+            feats_ += page
+            if len(page) < 5000:
+                break
+            start += 5000
+        out.write_text(json.dumps({"type": "FeatureCollection", "features": feats_}))
+    # Monaco's border (OpenStreetMap's country relation: the land and its
+    # waters), see monaco_zone().
+    for rid, name in ((1124039, "border.xml"),):
+        out = RAW / name
+        if not (out.exists() and out.stat().st_size > 1000):
+            print("fetch", name)
+            out.write_bytes(_get(f"https://api.openstreetmap.org/api/0.6/relation/{rid}/full"))
     # OpenStreetMap: the API caps one /map call at 50 000 nodes, so the
-    # district comes in four pieces, merged without duplicates.
+    # district comes in nine pieces, merged without duplicates.
     out = RAW / "osm.xml"
     if not (out.exists() and out.stat().st_size > 1000):
         merged, seen = ET.Element("osm", version="0.6"), set()
-        lons, lats = np.linspace(lon0[0], lon1[0], 3), np.linspace(lat0[0], lat1[0], 3)
-        for i in range(2):
-            for j in range(2):
+        lons, lats = np.linspace(lon0[0], lon1[0], 4), np.linspace(lat0[0], lat1[0], 4)
+        for i in range(3):
+            for j in range(3):
                 url = ("https://api.openstreetmap.org/api/0.6/map?bbox="
                        f"{lons[i]:.4f},{lats[j]:.4f},{lons[i + 1]:.4f},{lats[j + 1]:.4f}")
                 print("fetch osm.xml", i, j)
@@ -198,6 +246,7 @@ def load_ortho_hi():
 
 # ----------------------------------------------------------- coordinates ----
 _TO_LL = pyproj.Transformer.from_crs("EPSG:2154", "EPSG:4326", always_xy=True)
+_TO_L93 = pyproj.Transformer.from_crs("EPSG:4326", "EPSG:2154", always_xy=True)
 _TO_ECEF = pyproj.Transformer.from_crs("EPSG:4979", "EPSG:4978", always_xy=True)
 
 
@@ -229,8 +278,13 @@ def to_enu(x, y, h):
 
 # Small district: a 2D affine fit of Lambert-93 -> east/north is exact to a
 # few millimetres and much faster for millions of texture/vertex lookups.
+# Fitted over the set's first square (Casino to Fontvieille), so the model
+# does not move by a few centimetres under the lap whenever the set grows.
+FIT_BOX = (1055100, 6301552, 1057548, 6304000)
+
+
 def _affine():
-    xs, ys = np.meshgrid(np.linspace(X0, X1, 5), np.linspace(Y0, Y1, 5))
+    xs, ys = np.meshgrid(np.linspace(FIT_BOX[0], FIT_BOX[2], 5), np.linspace(FIT_BOX[1], FIT_BOX[3], 5))
     enu = to_enu(xs.ravel(), ys.ravel(), np.zeros(xs.size))
     A = np.column_stack([xs.ravel() - X0, ys.ravel() - Y0, np.ones(xs.size)])
     coef, *_ = np.linalg.lstsq(A, enu, rcond=None)
@@ -246,6 +300,51 @@ def enu_fast(x, y, h):
     p = A @ AFF
     p[:, 2] += h.ravel()   # the fit holds the geoid offset and earth curvature at h = 0
     return p
+
+
+def enu_to_l93(e, n):
+    """Inverse of enu_fast in plan: east/north (m) -> Lambert-93 x, y."""
+    M = AFF[:2, :2]                     # rows: d(x), d(y); columns: east, north
+    q = np.column_stack([np.asarray(e, float) - AFF[2, 0], np.asarray(n, float) - AFF[2, 1]]) @ np.linalg.inv(M)
+    return q[:, 0] + X0, q[:, 1] + Y0
+
+
+# ------------------------------------------------------------- the border ----
+# The film set is the Principality and nothing else: its land, Fontvieille
+# and Mareterra included, and its waters in front. The border is
+# OpenStreetMap's country relation (land border with France plus the
+# territorial sea). Buildings standing in France are not built, and
+# anything else past the border is cut off at the end (Mesh.keep_within);
+# the viewer shows the open-data globe there.
+MONACO = None
+
+
+def monaco_zone():
+    from shapely.ops import polygonize
+    root = ET.parse(RAW / "border.xml").getroot()
+    nodes = {n.get("id"): (float(n.get("lon")), float(n.get("lat"))) for n in root.iter("node")}
+    ways = {w.get("id"): [nodes[d.get("ref")] for d in w.iter("nd")] for w in root.iter("way")}
+    rel = [r for r in root.iter("relation") if r.get("id") == "1124039"][0]
+    lines = []
+    for m in rel.iter("member"):
+        if m.get("type") == "way" and m.get("role") == "outer":
+            ll = np.array(ways[m.get("ref")])
+            x, y = _TO_L93.transform(ll[:, 0], ll[:, 1])
+            lines.append(LineString(np.column_stack([x, y])))
+    country = unary_union(list(polygonize(unary_union(lines))))
+    return country.intersection(box(X0, Y0, X1, Y1)).buffer(0)
+
+
+def clip_rings(zone):
+    g = zone.buffer(-1.5).simplify(0.5)
+    out = []
+    for q in getattr(g, "geoms", [g]):
+        if q.area < 500:
+            continue
+        x, y = np.asarray(q.exterior.coords)[:-1].T
+        lon, lat = to_lonlat(x, y)
+        out.append([[round(float(a), 7), round(float(b), 7)] for a, b in zip(lon, lat)])
+    return out
 
 
 # ---------------------------------------------------------------- rasters ----
@@ -332,6 +431,53 @@ class Mesh:
         col = np.asarray(col, np.float32)
         col = np.repeat(col, 3, 0) if col.ndim == 2 else col
         self.add(pos, nn, col, kind, uv=None if uv is None else np.asarray(uv).reshape(-1, 2), style=style)
+
+    def keep_within(self, zone, whole=150.0):
+        """Drop what lies outside zone (a Lambert-93 polygon). A piece (one
+        add() call) smaller than `whole` metres goes or stays as one, by its
+        middle, so a building, a lamp or a tree is never cut in two; bigger
+        pieces (the ground, batches) are cut triangle by triangle. Returns
+        the triangles dropped."""
+        zp = shapely.prepared.prep(zone)
+        dropped = 0
+        base = 0
+        P, N, C, UV, UV2, I = [], [], [], [], [], []
+        new_count = 0
+        for p, n, c, uv, uv2, idx in zip(self.p, self.n, self.c, self.uv, self.uv2, self.i):
+            k = len(p)
+            loc = idx.astype(np.int64) - base
+            base += k
+            if k == 0 or len(loc) == 0:
+                continue
+            ext = p[:, :2].max(0) - p[:, :2].min(0)
+            if max(ext) < whole:
+                m = p[:, :2].mean(0)
+                x, y = enu_to_l93([m[0]], [m[1]])
+                if not zp.contains(Point(x[0], y[0])):
+                    dropped += len(loc) // 3
+                    continue
+                keep_v = np.arange(k)
+                tri = loc
+            else:
+                t3 = loc.reshape(-1, 3)
+                cen = p[t3].mean(1)
+                x, y = enu_to_l93(cen[:, 0], cen[:, 1])
+                ok = contains_xy(zone, x, y)
+                dropped += int((~ok).sum())
+                t3 = t3[ok]
+                if not len(t3):
+                    continue
+                keep_v = np.unique(t3)
+                remap = np.full(k, -1, np.int64)
+                remap[keep_v] = np.arange(len(keep_v))
+                tri = remap[t3].ravel()
+            P.append(p[keep_v]); N.append(np.asarray(n)[keep_v]); C.append(c[keep_v])
+            UV.append(uv[keep_v]); UV2.append(uv2[keep_v])
+            I.append(tri.astype(np.uint32) + new_count)
+            new_count += len(keep_v)
+        self.p, self.n, self.c, self.uv, self.uv2, self.i = P, N, C, UV, UV2, I
+        self.count = new_count
+        return dropped
 
     def arrays(self):
         if not self.p:
@@ -16715,6 +16861,9 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
     mnt, mns = load_raster("mnt.tif"), load_raster("mns.tif")
+    global MONACO
+    MONACO = monaco_zone()
+    print("Monaco within the set:", round(MONACO.area / 1e6, 3), "km2")
     ortho = np.array(Image.open(RAW / "ortho.jpg").convert("RGB"))
     ortho_hi = load_ortho_hi()
     # Sea: no terrain in the LiDAR, or ground at sea level.
@@ -16808,6 +16957,10 @@ def main():
         photo = {"mesh": Mesh(), "polys": [], "uvmap": [], "tiled": [], "lean": lean, "edges": edges}
     facades = FacadeData(ways)
     feats = mareterra_feats(feats, ways)
+    n_ = len(feats)
+    feats = [f for f in feats if MONACO.contains(shape(f["geometry"]).representative_point())]
+    print("buildings in France, not built:", n_ - len(feats))
+    stats["buildings_in_france"] = n_ - len(feats)
     global SW
     entrances = carpark_entrances(ways, pts)
     SW = sidewalks_setup(ways, mnt_f, sea, feats)
@@ -16946,6 +17099,12 @@ def main():
             print(f"  s {s:5d} m  {nm:18s} offset {o:+5.1f} m  {h:+.2f} m above the road")
     else:
         print("track audit: the road is clear all the way round")
+    # Only Monaco: what was built past the border goes (the ground there is
+    # cut at its 3 m grid, the open-data globe shows France around it).
+    cut = {nm: m.keep_within(MONACO) for nm, m in (("ground", gm), ("roads", rm), ("buildings", bm),
+                                                   ("trees", tm), ("harbour", hm))}
+    print("cut at the border (triangles):", cut)
+    stats["border_cut_triangles"] = cut
     if tun_m.p:
         tiny = io.BytesIO()
         Image.new("RGB", (4, 4), (128, 128, 128)).save(tiny, "JPEG")
@@ -16956,6 +17115,7 @@ def main():
     if photo and photo["mesh"].p:
         roof_jpg, stats["roof_texels_per_m"] = roof_atlas(ortho_hi, photo, bm, stats)
         print("roof atlas:", stats["roof_texels_per_m"], "texels per metre")
+        cut["photo roofs"] = photo["mesh"].keep_within(MONACO)
         prims.append((photo["mesh"], "roof"))
     write_glb(raw, prims, jpg, roof_jpg)
     out = OUT / "monte-carlo.glb"
@@ -16975,6 +17135,9 @@ def main():
         "bounds_l93": [X0, Y0, X1, Y1],
         "clip": [[round(float(v[0]), 7) for v in to_lonlat(np.array([x]), np.array([y]))]
                  for x, y in [(X0, Y0), (X1, Y0), (X1, Y1), (X0, Y1)]],
+        # The globe is hidden inside Monaco's border (a metre and a half in,
+        # so it meets the set's 3 m ground edge without a gap).
+        "clip_rings": clip_rings(MONACO),
         "triangles": int(tris),
         "tunnel": bool(tun_m.p),
         "drive": drive,
