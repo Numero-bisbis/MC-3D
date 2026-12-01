@@ -3512,6 +3512,12 @@ def buildings(m, feats, mns, mnt, ortho, stats, facades, photo=None):
                 footprint.append(rascasse(m, mntR, stats))
                 stats["landmarks"] = stats.get("landmarks", 0) + 1
                 continue
+            if key == CONSEIL:
+                if "conseil_national" in stats:
+                    continue            # (BD TOPO's second, small piece of it)
+                footprint.append(conseil_national(m, mntR, shapely.force_2d(shape(f["geometry"])).buffer(0), stats))
+                stats["landmarks"] = stats.get("landmarks", 0) + 1
+                continue
             if key == JUSTICE:
                 footprint.append(palais_justice(m, mntR, stats))
                 stats["landmarks"] = stats.get("landmarks", 0) + 1
@@ -6630,7 +6636,19 @@ def surface_portals_setup(ways, R, Rraw):
                 continue
             tl = LineString(rest)
             if tl.length < 6:
-                continue
+                # A stub of tunnel carried on by another tunnel way (the
+                # Avenue de la Quarantaine's 3 m into the Fort Antoine
+                # tunnel): the mouth is the stub's.
+                far = (round(rest[-1][0], 2), round(rest[-1][1], 2))
+                for t2, p2, c2 in ways:
+                    if t2.get("tunnel") == "yes" and t2.get("highway") in ROAD_W and not c2 and len(p2) > 1 \
+                            and p2 is not pts:
+                        if (round(p2[0][0], 2), round(p2[0][1], 2)) == far:
+                            tl = LineString(list(rest) + list(p2[1:]))
+                        elif (round(p2[-1][0], 2), round(p2[-1][1], 2)) == far:
+                            tl = LineString(list(rest) + list(p2[::-1][1:]))
+                if tl.length < 6:
+                    continue
             q = tl.interpolate(min(6.0, tl.length))
             u = np.array([q.x, q.y]) - e
             u /= max(np.linalg.norm(u), 1e-6)
@@ -6668,6 +6686,19 @@ def surface_portals_setup(ways, R, Rraw):
         lo, hi = p_.pop("lo", -p_["hw"]), p_.pop("hi", p_["hw"])
         p_["e"] = p_["e"] + p_["l"] * (lo + hi) / 2           # centred on both carriageways
         p_["hw"] = (hi - lo) / 2
+        if rock_mouth(p_):
+            # OpenStreetMap ends some of the Rock's tunnels metres inside
+            # the cliff (the Pêcheurs tunnel's north mouth: its node sits
+            # 6 m into the rock, so the road "outside" was the hill at
+            # 25 m). Walk out to where the ground drops to the road.
+            d_ = np.arange(0.0, 14.0, 0.5)
+            q_ = p_["e"][None] - d_[:, None] * p_["u"][None]
+            zq = Rraw.sample(q_[:, 0], q_[:, 1])
+            if np.isfinite(zq).any():
+                zlo = float(np.nanmin(zq))
+                k_ = int(np.nonzero(np.nan_to_num(zq, nan=99) <= zlo + 1.2)[0][0])
+                p_["e"] = q_[max(0, k_ - 1)]
+                p_["zr"] = min(p_["zr"], zlo + 0.1)
         e, u, l = p_["e"], p_["u"], p_["l"]
         W = p_["hw"] + 2.5
 
@@ -6705,6 +6736,14 @@ def portals(gm, m, stats):
     asph = np.array(hexrgb("#55585e"))
     for pt_ in PORTALS:
         if "zr" not in pt_ or "hole" not in pt_ or pt_["hole"].is_empty:
+            continue
+        if rock_mouth(pt_):
+            n += rock_portal(gm, m, pt_)
+            continue
+        if LineString(PECHE_FRONT).distance(Point(*pt_["e"])) < 9.0:
+            # The Pêcheurs car park's ramps: peche_entrance() builds their
+            # mouths in its front; here only the ground is mended.
+            n += rock_portal(gm, m, pt_, plain=True)
             continue
         e, u, l, hw, zr = pt_["e"], pt_["u"], pt_["l"], pt_["hw"], pt_["zr"]
         H = 5.0                                     # the opening's height
@@ -6767,6 +6806,147 @@ def portals(gm, m, stats):
         n += 1
     stats["tunnel_portals"] = n
     return n
+
+
+# Le Rocher's road tunnels (Fort Antoine, the Pêcheurs, the Quarantaine)
+# are bored through the bare limestone: no concrete headwall, a round arch
+# with a ring of rubble voussoirs and rubble jambs, the rock face straight
+# above it, the bore's own rock inside (street photos: Mapillary
+# 301022848139036, 2017, the Pêcheurs tunnel's north mouth; 550185803056628
+# and 3962085427160351, 2019, the Fort Antoine tunnel under the fort's
+# lower bastion, whose rubble wall with its embrasures stands over the arch).
+ROCK_PORTAL_BOX = (1056480.0, 6302440.0, 1056730.0, 6302680.0)   # the north-east tip
+ROCK_TUNNELS = ("Tunnel des Pècheurs", "Tunnel Fort Antoine", "Avenue de La Quarantaine")
+
+
+def rock_mouth(p_):
+    return p_.get("name") in ROCK_TUNNELS and box(*ROCK_PORTAL_BOX).contains(Point(*p_["e"]))
+ROCK_FACE = "#b9ae99"                       # the limestone (the cliff shader takes over on the face)
+FORT_BASTION_MOUTH = (1056605.0, 6302662.0)  # the Fort Antoine tunnel's west mouth, under the bastion
+
+
+def _rock_face(gm, pts, out_dir):
+    """A vertical piece of the cliff: GROUND kind (painted map, cliff
+    shader) on four Lambert-93 + height corners [(x, y, z)]."""
+    Q = np.array(pts, float)
+    P = enu_fast(Q[:, 0], Q[:, 1], Q[:, 2])
+    nrm = np.cross(P[1] - P[0], P[2] - P[0])
+    if (nrm * out_dir).sum() < 0:
+        P, Q = P[[0, 3, 2, 1]], Q[[0, 3, 2, 1]]
+        nrm = -nrm
+    nrm = nrm / max(np.linalg.norm(nrm), 1e-9)
+    uv = np.column_stack([(Q[:, 0] - X0) / (X1 - X0), (Y1 - Q[:, 1]) / (Y1 - Y0)])
+    gm.add(P, nrm, [255, 255, 255], GROUND, uv=uv, idx=np.array([0, 1, 2, 0, 2, 3]))
+
+
+def rock_portal(gm, m, pt_, plain=False):
+    """A mouth bored in the rock: the hole in the ground grid filled (the
+    road's level in front, the hill behind), the rock face over the arch,
+    a rubble arch ring and jambs, the bore inside, the dark beyond."""
+    e, u, l, hw, zr = pt_["e"], pt_["u"], pt_["l"], pt_["hw"], pt_["zr"]
+    r_ = hw + 0.3                                    # the arch's radius (a half circle over the road)
+    zs = zr + 3.0                                    # springing
+    crown = zs + r_
+    z_roof = crown + 0.6
+    rub = np.array(hexrgb(WALL_RUBBLE), float) * 0.97
+    cope = np.array(hexrgb("#e2dccd"), float)
+    rock_in, deep = np.array(hexrgb("#7d766a"), float), np.array(hexrgb("#0b0b0c"), float)
+    asph = np.array(hexrgb("#55585e"), float)
+    big = 80.0
+    front = Polygon([tuple(e + l * big), tuple(e - l * big), tuple(e - l * big - u * big), tuple(e + l * big - u * big)])
+    back = Polygon([tuple(e + l * big), tuple(e - l * big), tuple(e - l * big + u * big), tuple(e + l * big + u * big)])
+    hole = pt_["hole"]
+    _flat_slab(gm, hole.intersection(front), lambda x, y: np.minimum(_grid_z(x, y), zr - 0.03))
+    _flat_slab(gm, hole.intersection(back), lambda x, y: np.maximum(_grid_z(x, y), z_roof))
+    if plain:
+        return 0
+    cross = LineString([tuple(e - l * big), tuple(e + l * big)]).intersection(hole.buffer(0.01))
+    if cross.is_empty:
+        return 0
+    cc = np.array([c for g_ in getattr(cross, "geoms", [cross]) for c in g_.coords])
+    off = (cc - e) @ l
+    w0, w1 = min(float(off.min()), -r_ - 1.2), max(float(off.max()), r_ + 1.2)
+    bastion = np.hypot(*(e - np.array(FORT_BASTION_MOUTH))) < 12.0
+
+    def X(a, b, z):
+        p = e + u * a + l * b
+        return (p[0], p[1], z)
+
+    def E1(a, b, z):
+        p = e + u * a + l * b
+        return enu_fast(np.array([p[0]]), np.array([p[1]]), np.array([z]))
+    o_out = E1(-1, 0, zr) - E1(0, 0, zr)
+    up_ = E1(0, 0, zr + 1) - E1(0, 0, zr)
+    # The face: where the hill behind stands above the arch, the rock goes
+    # up to it (the ground grid's own edge takes over above that).
+    # (strips across the face, split at the arch's feet)
+    bs = np.unique(np.r_[np.linspace(w0, w1, 17), -r_, r_])
+    nb = len(bs) - 1
+    ztop = np.maximum(_grid_z(e[0] + l[0] * bs + u[0] * 0.6, e[1] + l[1] * bs + u[1] * 0.6), z_roof)
+    zlow = np.minimum(_grid_z(e[0] + l[0] * bs - u[0] * 0.6, e[1] + l[1] * bs - u[1] * 0.6), zr) - 0.4
+    if bastion:
+        ztop = np.maximum(ztop, crown + 7.5)        # the bastion's wall stands clear over the mouth
+    for i in range(nb):
+        q0, q1 = bs[i], bs[i + 1]
+        over = abs((q0 + q1) / 2) < r_               # this strip is over the opening
+        za0 = zs + math.sqrt(max(r_ * r_ - q0 * q0, 0.0)) + 0.55 if over else zlow[i]
+        za1 = zs + math.sqrt(max(r_ * r_ - q1 * q1, 0.0)) + 0.55 if over else zlow[i + 1]
+        pts = [X(-0.02, q0, za0), X(-0.02, q1, za1), X(-0.02, q1, ztop[i + 1]), X(-0.02, q0, ztop[i])]
+        if bastion:
+            F = Frame(m, np.array(pts[0][:2]), np.array(pts[1][:2]) - np.array(pts[0][:2]))
+            L_ = float(np.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]))
+            F.quad((0, 0, za0), (L_, 0, za1), (L_, 0, ztop[i + 1]), (0, 0, ztop[i]), rub,
+                   (-float(u @ F.u), -float(u @ F.v), 0.0), style=RUBBLE, uvm=0.45)
+        else:
+            _rock_face(gm, pts, o_out)
+    # The arch ring: rubble voussoirs standing 15 cm proud, and the jambs.
+    nseg = 14
+    th = np.linspace(0, math.pi, nseg + 1)
+    for i in range(nseg):
+        for (ra, rb) in ((r_, r_ + 0.55),):
+            a0, a1 = th[i], th[i + 1]
+            p = [X(-0.17, ra * math.cos(a0), zs + ra * math.sin(a0)), X(-0.17, ra * math.cos(a1), zs + ra * math.sin(a1)),
+                 X(-0.17, rb * math.cos(a1), zs + rb * math.sin(a1)), X(-0.17, rb * math.cos(a0), zs + rb * math.sin(a0))]
+            P = [enu_fast(np.array([q[0]]), np.array([q[1]]), np.array([q[2]])) for q in p]
+            _quad(m, *P, rub[None] * (1.0 - 0.06 * (i % 2)), o_out)
+            # (its soffit, back to the face)
+            q0 = [X(-0.17, ra * math.cos(a0), zs + ra * math.sin(a0)), X(-0.17, ra * math.cos(a1), zs + ra * math.sin(a1)),
+                  X(0.0, ra * math.cos(a1), zs + ra * math.sin(a1)), X(0.0, ra * math.cos(a0), zs + ra * math.sin(a0))]
+            Q0 = [enu_fast(np.array([q[0]]), np.array([q[1]]), np.array([q[2]])) for q in q0]
+            am = (a0 + a1) / 2
+            _quad(m, *Q0, rub[None] * 0.85, E1(0, -math.cos(am), zr - math.sin(am)) - E1(0, 0, zr))
+    for sg in (-1, 1):
+        b0, b1 = sorted((sg * r_, sg * (r_ + 0.75)))
+        _quad(m, E1(-0.17, b0, zr), E1(-0.17, b1, zr), E1(-0.17, b1, zs), E1(-0.17, b0, zs), rub[None], o_out)
+        _quad(m, E1(-0.17, sg * r_, zr), E1(0.0, sg * r_, zr), E1(0.0, sg * r_, zs), E1(-0.17, sg * r_, zs), rub[None] * 0.85,
+              E1(0, -sg, zr) - E1(0, 0, zr))
+    if bastion:
+        # The bastion: a coping on top, three embrasures, a cordon.
+        zt = float(ztop.max())
+        _quad(m, E1(-0.4, w0, zt), E1(-0.4, w1, zt), E1(0.6, w1, zt), E1(0.6, w0, zt), cope[None], up_)
+        _quad(m, E1(-0.4, w0, zt - 0.25), E1(-0.4, w1, zt - 0.25), E1(-0.4, w1, zt), E1(-0.4, w0, zt), cope[None] * 0.95, o_out)
+        zc = crown + 2.2
+        _quad(m, E1(-0.25, w0, zc), E1(-0.25, w1, zc), E1(-0.25, w1, zc + 0.3), E1(-0.25, w0, zc + 0.3), cope[None] * 0.93, o_out)
+        for bb in np.linspace(w0 + 2.0, w1 - 2.0, 3):
+            _quad(m, E1(-0.05, bb - 0.45, zt - 2.6), E1(-0.05, bb + 0.45, zt - 2.6), E1(-0.05, bb + 0.45, zt - 1.4),
+                  E1(-0.05, bb - 0.45, zt - 1.4), deep[None] * 3.0, o_out)
+    # Inside: road, walls, the round vault of rock, and the dark.
+    L = PORTAL_IN
+    _quad(m, E1(0, -hw, zr + 0.03), E1(0, hw, zr + 0.03), E1(L, hw, zr + 0.03), E1(L, -hw, zr + 0.03), asph[None], up_)
+    for sg in (-1, 1):
+        side_in = E1(0, 0, zr) - E1(0, sg, zr)
+        _quad(m, E1(0, sg * r_, zr), E1(L, sg * r_, zr), E1(L, sg * r_, zs), E1(0, sg * r_, zs), rock_in[None], side_in)
+    for i in range(nseg):
+        a0, a1 = th[i], th[i + 1]
+        am = (a0 + a1) / 2
+        _quad(m, E1(0, r_ * math.cos(a0), zs + r_ * math.sin(a0)), E1(0, r_ * math.cos(a1), zs + r_ * math.sin(a1)),
+              E1(L, r_ * math.cos(a1), zs + r_ * math.sin(a1)), E1(L, r_ * math.cos(a0), zs + r_ * math.sin(a0)),
+              rock_in[None] * (0.8 + 0.1 * (i % 2)), E1(0, -math.cos(am), zr - math.sin(am)) - E1(0, 0, zr))
+    _quad(m, E1(L, -r_, zr - 0.1), E1(L, r_, zr - 0.1), E1(L, r_, crown), E1(L, -r_, crown), deep[None], o_out)
+    _quad(m, E1(0, -r_, z_roof - 0.05), E1(0, r_, z_roof - 0.05), E1(L, r_, z_roof - 0.05), E1(L, -r_, z_roof - 0.05),
+          rock_in[None] * 0.6, up_)
+    print("  rock portal:", pt_.get("name"), [round(v, 1) for v in e], "road", round(zr, 1), "bastion" if bastion else "")
+    return 1
 
 
 def bridges(m, ways, mns, mnt):
@@ -10533,6 +10713,112 @@ def peche_terrace(gm, m, mnt, gz, stats):
     return round(L_wall)
 
 
+# The Parking des Pêcheurs' north end, under the prison: from the yard at
+# the Pêcheurs tunnel's south mouth (12.6 m) its front rises to the garden
+# on its roof (25 m), pale beige render, a row of wide segmental arches
+# lighting the top level, and below them the ramps down into the car park
+# between rough concrete walls with black railings (street photos,
+# Mapillary 1477104332649385 and 2523777887917877, 2019; front line from
+# the LiDAR's drop at the deck's edge).
+PECHE_FRONT = [(1056599.5, 6302469.5), (1056573.5, 6302500.5)]   # south to north (t: out to the yard, north-east)
+PECHE_RENDER = "#d3c7b0"
+PECHE_RAMPS = (10.0, 31.0)                  # m along the front: the two ramps' mouths
+
+
+PECHE_YARD_Z = 12.5                         # m: the yard (LiDAR)
+PECHE_DEPTH = 9.0                           # m: the front block's depth (the deck's rise stays under its roof)
+
+
+def peche_ground(mnt):
+    """Under the car park's front the 3 m grid ran from the yard up to the
+    deck in one slope, a sandy mound against the arches: flat yard up to
+    the front, the rise kept under the block's roof, and the two ramps
+    dropping into their mouths."""
+    A, B = (np.array(p_, float) for p_ in PECHE_FRONT)
+    F = Frame(None, A, B - A)
+    L = float(np.hypot(*(B - A)))
+    P = F.poly(-3.0, L + 3.0, -PECHE_DEPTH + 1.0, 4.0)
+    x0, y0, x1, y1 = P.bounds
+    c0, c1 = max(int((x0 - X0) / RES), 0), min(int((x1 - X0) / RES) + 1, mnt.shape[1])
+    r0, r1 = max(int((Y1 - y1) / RES), 0), min(int((Y1 - y0) / RES) + 1, mnt.shape[0])
+    rr, cc = np.mgrid[r0:r1, c0:c1]
+    cx, cy = cell_xy(rr, cc)
+    d = np.stack([cx - F.O[0], cy - F.O[1]], -1)
+    s_, t_ = d @ F.u, d @ F.v
+    out = mnt.copy()
+    sub = out[r0:r1, c0:c1]
+    k = contains_xy(P, cx, cy)
+    sub[k] = PECHE_YARD_Z
+    for c in PECHE_RAMPS:
+        kr = (np.abs(s_ - c) < 3.4) & (t_ > -PECHE_DEPTH + 1.0) & (t_ < 14.0)
+        sub[kr] = PECHE_YARD_Z - 2.6 + 2.6 * np.clip(t_[kr], 0.0, 14.0) / 14.0
+    out[r0:r1, c0:c1] = sub
+    return out
+
+
+def peche_entrance(m, mnt, stats):
+    mntR = Raster(mnt)
+    A, B = (np.array(p_, float) for p_ in PECHE_FRONT)
+    F = Frame(m, A, B - A)
+    L = float(np.hypot(*(B - A)))
+    wall = np.array(hexrgb(PECHE_RENDER), float)
+    conc = np.array(hexrgb("#a9a397"), float)
+    dark = np.array(hexrgb("#1d1f22"), float)
+    iron = np.array(hexrgb("#1f2324"), float)
+    asph = np.array(hexrgb("#4d4f53"), float)
+    ss = np.linspace(0.5, L - 0.5, 12)
+    g = mntR.sample(*np.array([F.xy(s_, 4.0) for s_ in ss]).T)
+    zy = float(np.nanmedian(g)) if np.isfinite(g).any() else 12.6
+    top = 26.3
+    F.box(0.0, L, -PECHE_DEPTH, 0.0, zy - 3.0, top, wall, sides="tTsS", style=None)
+    F.box(-0.1, L + 0.1, -0.2, 0.45, top - 0.5, top + 0.15, wall * 1.04)          # coping
+    F.box(-0.1, L + 0.1, -0.1, 0.25, 18.6, 18.9, wall * 0.97)                      # string course
+    # The arches of the top level.
+    n_arch = 6
+    for k in range(n_arch):
+        c = (k + 0.5) * L / n_arch
+        w = L / n_arch - 1.6
+        zs = 21.4
+        F.face_quad("+t", 0.0, c - w / 2, c + w / 2, 19.6, zs, dark, out=0.03)
+        rise = 1.1
+        segs = 10
+        for i in range(segs):
+            a0, a1 = c - w / 2 + w * i / segs, c - w / 2 + w * (i + 1) / segs
+            h0 = rise * (1 - ((a0 - c) / (w / 2)) ** 2)
+            h1 = rise * (1 - ((a1 - c) / (w / 2)) ** 2)
+            F.quad((a0, 0.03, zs), (a1, 0.03, zs), (a1, 0.03, zs + h1), (a0, 0.03, zs + h0), dark, (0, 1, 0))
+        F.slab("+t", 0.0, c - w / 2 - 0.1, c + w / 2 + 0.1, 19.45, 19.6, 0.12, wall * 1.03)
+    # Two doors on the yard (the lifts and the stair up to the old town).
+    for c in (20.0, 23.5):
+        F.face_quad("+t", 0.0, c - 1.2, c + 1.2, zy, zy + 2.8, np.array(hexrgb("#3a3f40"), float), out=0.03)
+        F.slab("+t", 0.0, c - 1.4, c + 1.4, zy + 2.8, zy + 3.1, 0.25, wall * 1.03)
+    # The ramps: a dark mouth in the front's foot, the road dropping into
+    # it between rough walls, black railings on top.
+    n_r = 0
+    for c in PECHE_RAMPS:
+        w = 6.0
+        zb = zy - 2.6
+        F.face_quad("+t", 0.0, c - w / 2, c + w / 2, zb, zy + 0.3, dark, out=0.04)
+        F.box(c - w / 2 - 0.3, c + w / 2 + 0.3, -0.1, 0.5, zy + 0.3, zy + 0.9, conc)             # lintel
+        Lr = 14.0
+        nst = 14
+        for i in range(nst):
+            t0, t1 = i * Lr / nst, (i + 1) * Lr / nst
+            z0 = zb + (zy - zb) * t0 / Lr
+            z1 = zb + (zy - zb) * t1 / Lr
+            F.quad((c - w / 2, t0, z0 + 0.05), (c + w / 2, t0, z0 + 0.05), (c + w / 2, t1, z1 + 0.05),
+                   (c - w / 2, t1, z1 + 0.05), asph, (0, 0, 1))
+        for sg in (-1, 1):
+            s0 = c + sg * (w / 2 + 0.15)
+            F.box(s0 - 0.15, s0 + 0.15, 0.0, Lr, zb - 0.3, zy + 0.25, conc, style=RUBBLE, uvm=0.45)
+            for t_ in np.arange(0.4, Lr, 1.6):
+                F.box(s0 - 0.03, s0 + 0.03, t_ - 0.03, t_ + 0.03, zy + 0.25, zy + 1.35, iron)
+            F.box(s0 - 0.04, s0 + 0.04, 0.0, Lr, zy + 1.3, zy + 1.38, iron)
+        n_r += 1
+    stats["peche_entrance"] = {"yard": round(zy, 1), "arches": n_arch, "ramps": n_r}
+    return F.poly(0.0, L, -PECHE_DEPTH, 0.0)
+
+
 def prison(m, poly, mntR, stats):
     """The Maison d'arrêt on the Rock's north-east tip, built down the
     cliff under Avenue des Pins: its roof terrace is about at the avenue
@@ -10832,6 +11118,164 @@ def palais_justice(m, mntR, stats):
     stats["palais_justice"] = {"windows": n_win, "steps": steps, "landing": round(zl, 2), "eave": PJ_EAVE}
     return poly
 
+
+
+# ------------------------------------------------ the Conseil National ----
+# Monaco's parliament on Place de la Visitation (2 Place de la Visitation,
+# rebuilt 2016-2020): a white stone and glass building between Avenue des
+# Pins (north-west) and Avenue Saint-Martin. Street photos (Mapillary
+# 371120920874727, 460529618352870, 950560589101062, 2019) show its street
+# front: tall rusticated white stone piers, full-height glass between them,
+# thin white floor bands standing out, flags hung from the front. The
+# LiDAR (2021) and the 20 cm photo give the massing: a round drum (the
+# chamber, eaves 78.4 m, about 14 m round, its roof half solar panels round
+# a glass oculus) rising out of a podium; a ring of terrace round it at
+# 73.6 m (radius 18 from the same centre); the east part lower (66.5 m),
+# planted as a green roof with a glazed light well. BD TOPO 2244941557.
+CONSEIL = "BATIMENT0000002244941557"
+CN_C = (1056463.3, 6302487.5)               # the drum's centre (LiDAR circle fit)
+CN_DRUM_R, CN_RING_R = 14.0, 18.0           # m
+CN_DRUM_TOP, CN_RING_TOP, CN_LOW_TOP = 78.4, 73.6, 66.5   # m NGF (LiDAR)
+CN_STONE = "#ece8de"                        # white limestone (photos)
+CN_FH = 3.7                                 # m, storey
+
+
+def cn_plan(poly):
+    """The three volumes: podium (the whole plan), ring, drum."""
+    poly = orient(max(to_polys(poly), key=lambda q: q.area), 1.0)
+    c = Point(*CN_C)
+    ring = orient(max(to_polys(poly.intersection(c.buffer(CN_RING_R, 48))), key=lambda q: q.area), 1.0)
+    drum = orient(max(to_polys(poly.buffer(0.4).intersection(c.buffer(CN_DRUM_R, 48))), key=lambda q: q.area), 1.0)
+    return poly, ring, drum
+
+
+def cn_curtain(m, poly, z0f, z1, mntR, pier_every=6.5, band=True, rough=True):
+    """Glass between rusticated white piers round an outline (counter-
+    clockwise: each edge's +t is outside), floor bands standing out."""
+    stone = np.array(hexrgb(CN_STONE), float)
+    P = np.asarray(poly.exterior.coords)
+    run = 0.0
+    n_glass = 0
+    for a, b in zip(P[:-1], P[1:]):
+        L = float(np.hypot(*(b - a)))
+        if L < 0.05:
+            continue
+        F = Frame(m, a, b - a)
+        g = mntR.sample(*np.array([F.xy(s_, 1.0) for s_ in np.linspace(0, L, max(2, int(L)))]).T)
+        z0 = (float(np.nanmin(g)) if np.isfinite(g).any() else z0f) - 0.3
+        z0 = min(z0, z1 - 1.0)
+        # The wall behind the glass (pale, seen through it) and the glass by storey.
+        F.quad((0.0, -0.05, z0), (L, -0.05, z0), (L, -0.05, z1), (0.0, -0.05, z1), stone * 0.92, (0, 1, 0))
+        zf = z0 + 0.3
+        k = 0
+        while zf + 1.2 < z1 - 0.6:
+            zt = min(zf + CN_FH, z1 - 0.6)
+            cell = int(run / 1.6)
+            F.glass("+t", 0.0, 0.0, L, zf + 0.2, zt - 0.25, cell, k)
+            if band:
+                F.slab("+t", 0.0, -0.02, L + 0.02, zt - 0.25, zt + 0.05, 0.55, stone)
+            zf, k = zt, k + 1
+            n_glass += 1
+        # Mullions every 1.6 m.
+        s_ = (1.6 - run % 1.6) % 1.6
+        while s_ < L:
+            F.slab("+t", 0.0, s_ - 0.04, s_ + 0.04, z0 + 0.3, z1 - 0.6, 0.12, stone * 0.96, sides=False)
+            s_ += 1.6
+        # The piers: blocks in courses (the rustication's deep joints).
+        s_ = (pier_every - run % pier_every) % pier_every
+        while s_ < L:
+            if L - s_ > 0.3 and s_ > 0.3 or L < 2.0:
+                zc = z0
+                c_ = 0
+                while zc < z1 - 0.6:
+                    zn = min(zc + 1.15, z1 - 0.6)
+                    d = 0.62 if (c_ % 2 == 0 or not rough) else 0.55
+                    F.slab("+t", 0.0, s_ - 0.65, s_ + 0.65, zc + 0.04, zn - 0.04, d, stone * (1.0 - 0.02 * (c_ % 2)))
+                    zc, c_ = zn, c_ + 1
+            s_ += pier_every
+        # The cornice: a plain white band round the top.
+        F.slab("+t", 0.0, -0.05, L + 0.05, z1 - 0.6, z1 + 0.25, 0.7, stone * 1.03)
+        run += L
+    return n_glass
+
+
+def conseil_national(m, mntR, poly, stats):
+    """The Conseil National: podium, ring and drum in white stone and glass,
+    the green roof, the drum's solar panels and oculus, the flags on its
+    street front. Returns its plan."""
+    poly, ring, drum = cn_plan(poly)
+    stone = np.array(hexrgb(CN_STONE), float)
+    P = np.asarray(poly.exterior.coords)
+    g = mntR.sample(P[:, 0], P[:, 1])
+    base = float(np.nanmin(g)) if np.isfinite(g).any() else 52.2
+    low = poly.difference(ring.buffer(0.05))
+    n_ = 0
+    # The podium's own faces (where the ring does not stand on the edge).
+    for q in to_polys(low):
+        q = orient(q.simplify(0.05), 1.0)
+        if q.area < 4:
+            continue
+        n_ += cn_curtain(m, q, base, CN_LOW_TOP, mntR)
+        # The green roof, with a white border and a glazed light well.
+        add_roof(m, q.buffer(-1.2, join_style=2) if q.buffer(-1.2).area > 4 else q, CN_LOW_TOP + 0.35,
+                 np.array(hexrgb("#6e8f4c"), float), False)
+        add_roof(m, q, CN_LOW_TOP + 0.3, stone * 0.95, False)
+    n_ += cn_curtain(m, ring, base, CN_RING_TOP, mntR)
+    add_roof(m, ring, CN_RING_TOP, np.array(hexrgb("#d8d3c8"), float), False)
+    # The drum: glass all round, slimmer piers, no deep bands (it reads as
+    # one round glass hall from the terraces).
+    n_ += cn_curtain(m, drum, CN_RING_TOP, CN_DRUM_TOP, Raster(np.full((1, 1), CN_RING_TOP, np.float32)),
+                     pier_every=3.2, band=True, rough=False)
+    add_roof(m, drum, CN_DRUM_TOP, np.array(hexrgb("#cfcac0"), float), False)
+    # Glass railing round the ring's terrace.
+    Fd = Frame(m, CN_C, (1.0, 0.0))
+    for q, zr in ((ring, CN_RING_TOP), (low, CN_LOW_TOP)):
+        for q_ in to_polys(q):
+            Q = np.asarray(orient(q_, 1.0).exterior.coords)
+            for a, b in zip(Q[:-1], Q[1:]):
+                L = float(np.hypot(*(b - a)))
+                if L < 0.3:
+                    continue
+                Fe = Frame(m, a, b - a)
+                Fe.quad((0.0, -0.3, zr + 0.25), (L, -0.3, zr + 0.25), (L, -0.3, zr + 1.3), (0.0, -0.3, zr + 1.3),
+                        np.array(hexrgb("#9fb3ba"), float), (0, 1, 0))
+    # On the drum's roof: rows of solar panels round the north half, the
+    # round glass oculus in the middle.
+    blue = np.array(hexrgb("#27344a"), float)
+    for r0 in (5.0, 7.4, 9.8, 12.2):
+        nseg = int(r0 * 1.4)
+        for i in range(nseg):
+            th = math.radians(10 + 160 * (i + 0.5) / nseg)
+            x, y = CN_C[0] + r0 * math.cos(th), CN_C[1] + r0 * math.sin(th)
+            _box(m, x, y, (-math.sin(th), math.cos(th)), 1.7, 1.9, CN_DRUM_TOP + 0.15, CN_DRUM_TOP + 0.45, blue)
+    Fd.drum(0.0, 0.0, CN_DRUM_TOP, CN_DRUM_TOP + 0.9, 3.2, stone, n=20)
+    Fd.cone(0.0, 0.0, CN_DRUM_TOP + 0.9, 3.2, 0.8, np.array(hexrgb("#8fb0bd"), float), n=20, kind=PLAIN)
+    Fd.drum(0.0, 0.0, CN_DRUM_TOP + 0.1, CN_DRUM_TOP + 1.0, CN_DRUM_R - 0.2, stone * 1.02, n=48)   # parapet
+    # Flags hung on short poles from the street front (Monaco: red over white).
+    E = np.asarray(poly.exterior.coords)
+    best = None
+    for a, b in zip(E[:-1], E[1:]):
+        mid = (a + b) / 2
+        if best is None or (mid[1] - mid[0] * 0.55) > (best[0][1] - best[0][0] * 0.55):
+            if np.hypot(*(b - a)) > 20:
+                best = (mid, a, b)
+    if best is not None:
+        _, a, b = best
+        L = float(np.hypot(*(b - a)))
+        Ff = Frame(m, a, b - a)
+        for s_ in (L * 0.62, L * 0.70):
+            zt = CN_RING_TOP - 3.0
+            Ff.box(s_ - 0.04, s_ + 0.04, 0.6, 2.4, zt - 0.04, zt + 0.04, np.array(hexrgb("#d9d9d9"), float))
+            Ff.quad((s_, 2.3, zt - 1.6), (s_, 2.3, zt), (s_, 0.8, zt), (s_, 0.8, zt - 1.6), np.array(hexrgb("#c8102e"), float),
+                    (1, 0, 0))
+            Ff.quad((s_, 2.3, zt - 3.2), (s_, 2.3, zt - 1.6), (s_, 0.8, zt - 1.6), (s_, 0.8, zt - 3.2),
+                    np.array(hexrgb("#f4f2ee"), float), (1, 0, 0))
+            Ff.quad((s_, 0.8, zt - 1.6), (s_, 0.8, zt), (s_, 2.3, zt), (s_, 2.3, zt - 1.6), np.array(hexrgb("#c8102e"), float),
+                    (-1, 0, 0))
+            Ff.quad((s_, 0.8, zt - 3.2), (s_, 0.8, zt - 1.6), (s_, 2.3, zt - 1.6), (s_, 2.3, zt - 3.2),
+                    np.array(hexrgb("#f4f2ee"), float), (-1, 0, 0))
+    stats["conseil_national"] = {"storeys_glazed": n_, "base": round(base, 1)}
+    return poly
 
 
 # ------------------------------------------------------- La Rascasse ----
@@ -11567,6 +12011,88 @@ def rocher_gardens_setup(ways):
     return G
 
 
+NE_TIP_BOX = (1056480.0, 6302440.0, 1056730.0, 6302730.0)   # Le Rocher's north-east tip
+NE_PATH = "#77706a"                         # the gardens' old asphalt
+
+
+def ne_steps(m, lines, mntR):
+    """OpenStreetMap's flights of steps on the north-east tip: stone treads
+    from the LiDAR's ground at each end of each piece, low rubble walls
+    either side."""
+    tread = np.array(hexrgb("#d6cdbb"), float)
+    wall = np.array(hexrgb(WALL_RUBBLE), float) * 0.95
+    n_ = 0
+    for ln in lines:
+        P = np.asarray(ln.coords)
+        for a, b in zip(P[:-1], P[1:]):
+            L = float(np.hypot(*(b - a)))
+            if L < 0.8:
+                continue
+            za, zb = mntR.sample(np.array([a[0], b[0]]), np.array([a[1], b[1]]))
+            if not (np.isfinite(za) and np.isfinite(zb)) or abs(za - zb) < 0.25:
+                continue
+            _stairs(m, a, b, float(za), float(zb), 1.6, tread, wall)
+            n_ += 1
+    return n_
+
+
+def ne_scrub(m, mns, mnt, ortho_hi, bmask, ways, stats, step=3.2):
+    """The maquis on the north-east tip's slopes (round Fort Antoine, under
+    the prison, down to the sea road): the 20 cm photo is dark green there
+    and the LiDAR sees low growth (0.4-6 m), where the set showed bare,
+    smooth cream ground. Lumpy dark bushes on a jittered grid, off the
+    roads, paths and buildings; the trees above 6 m come from trees()."""
+    if ortho_hi is None:
+        return 0
+    x0, y0, x1, y1 = NE_TIP_BOX
+    k = ortho_hi.size[0] / (X1 - X0)
+    hi = np.asarray(ortho_hi.crop((int((x0 - X0) * k), int((Y1 - y1) * k), int((x1 - X0) * k),
+                                   int((Y1 - y0) * k))).convert("RGB"), np.float32)
+    rp, _ = _road_polys(ways)
+    keep = unary_union([q for q in rp if q.intersects(box(x0, y0, x1, y1))] +
+                       [LineString(p_).buffer(1.5) for t, p_, c in ways
+                        if t.get("highway") in ("footway", "steps", "path", "pedestrian", "service") and not c
+                        and len(p_) >= 2 and LineString(p_).intersects(box(x0, y0, x1, y1))] +
+                       [Point(*FORT_C).buffer(15.0)] or [Polygon()])
+    keep = shapely.prepared.prep(keep)
+    rnd = np.random.default_rng(71)
+    leaf = [np.array(hexrgb(c_), float) for c_ in ("#3f5a2c", "#4b6634", "#56703a", "#5d6b3b")]
+    V, T = BLOB_V, BLOB_T
+    n_ = 0
+    for y in np.arange(y0 + 1.0, y1, step):
+        for x in np.arange(x0 + 1.0, x1, step):
+            xx, yy = x + rnd.uniform(-1.2, 1.2), y + rnd.uniform(-1.2, 1.2)
+            c = int((xx - X0) / RES)
+            r = int((Y1 - yy) / RES)
+            if not (0 <= r < mnt.shape[0] and 0 <= c < mnt.shape[1]) or bmask[r, c]:
+                continue
+            zg = mnt[r, c]
+            h = mns[r, c] - zg
+            if not np.isfinite(zg) or zg < 1.5 or not (0.4 < h < 7.0):
+                continue
+            px = hi[min(int((y1 - yy) * k), hi.shape[0] - 1), min(int((xx - x0) * k), hi.shape[1] - 1)]
+            # (the maquis is dark and grey-green in the photo, hardly greener than the rock)
+            if not (px[1] >= px[0] * 0.97 and px[1] >= px[2] and px.sum() < 400):
+                continue
+            if keep.contains(Point(xx, yy)):
+                continue
+            hh = float(np.clip(h, 0.8, 3.2)) * rnd.uniform(0.8, 1.05)
+            rr = float(np.clip(hh * 0.8, 0.9, 2.0)) * rnd.uniform(0.85, 1.2)
+            col = leaf[rnd.integers(len(leaf))] * rnd.uniform(0.85, 1.1)
+            for j in range(2):
+                ox, oy = rnd.uniform(-0.6, 0.6, 2) * rr
+                sc = np.array([rr, rr * rnd.uniform(0.8, 1.1), hh * 0.55]) * (1.0 if j == 0 else 0.7)
+                jit = 1.0 + rnd.uniform(-0.12, 0.12, len(V))
+                Q = V * sc[None] * jit[:, None]
+                P = enu_fast(xx + ox + Q[:, 0], yy + oy + Q[:, 1], zg + hh * 0.45 + Q[:, 2])
+                nrm = V / np.linalg.norm(V, axis=1, keepdims=True)
+                shade = np.clip(0.75 + 0.25 * V[:, 2:3], 0.55, 1.0)
+                m.add(P, nrm, col[None] * shade, LEAF, idx=T)
+            n_ += 1
+    stats["ne_tip_bushes"] = n_
+    return n_
+
+
 def rocher_gardens(gm, m, ways, pts, mnt, gz, stats):
     """The Rock's gardens (Jardins de Saint-Martin and the small ones by
     the Palace): their mapped paths in red brick between the pines, and
@@ -11578,7 +12104,19 @@ def rocher_gardens(gm, m, ways, pts, mnt, gz, stats):
     gardens = ROCHER_GARDENS
     paths = _rocher_garden_paths(ways, gardens)
     pv = ROCHER_GARDEN_PATHS
-    stats["rocher_garden_path_m2"] = round(_slab(gm, pv, mntR, gz, PAVER, lift=0.08, area=1.5))
+    # The north-east tip (round Fort Antoine and over the prison): its
+    # paths are dark asphalt between rubble kerbs (street photos 2019-2021),
+    # and its steps real flights of stone steps, not paving draped over the
+    # slope (that broke into red shards on the steep ground).
+    ne = box(*NE_TIP_BOX)
+    steps = [LineString(p_) for t, p_, c in ways if t.get("highway") == "steps" and not c and len(p_) >= 2
+             and LineString(p_).intersects(ne) and t.get("tunnel") != "yes" and t.get("layer", "0") in ("0", "1")]
+    st_poly = unary_union([ln.buffer(1.1, cap_style=2) for ln in steps] or [Polygon()])
+    pv_ne = pv.intersection(ne).difference(st_poly)
+    stats["rocher_garden_path_m2"] = round(_slab(gm, pv.difference(ne), mntR, gz, PAVER, lift=0.08, area=1.5))
+    stats["ne_tip_path_m2"] = round(_slab(gm, pv_ne, mntR, gz, PARK_PATH, lift=0.08, area=1.5,
+                                          col=hexrgb(NE_PATH)))
+    stats["ne_tip_steps"] = ne_steps(m, steps, mntR)
     wood, iron = np.array(hexrgb("#33463c")), np.array(hexrgb("#2c2a27"))
     nb = 0
     for (x, y), t in pts:
@@ -12096,7 +12634,7 @@ def condamine_setup(ways):
     return {"zone": zone, "park": park, "ped": ped, "ped_poly": pp}
 
 
-def _slab(gm, poly, mntR, gz, style, lift=0.08, area=3, uv2f=None):
+def _slab(gm, poly, mntR, gz, style, lift=0.08, area=3, uv2f=None, col=(255, 255, 255)):
     n_ = 0.0
     for q in to_polys(poly):
         q = shapely.set_precision(q.simplify(0.05), 0.01)
@@ -12121,7 +12659,7 @@ def _slab(gm, poly, mntR, gz, style, lift=0.08, area=3, uv2f=None):
         tri = tri[(zt.max(1) - zt.min(1)) < 2.0]
         P = enu_fast(v[:, 0], v[:, 1], z + lift)
         uv = np.column_stack([(v[:, 0] - X0) / (X1 - X0), (Y1 - v[:, 1]) / (Y1 - Y0)])
-        gm.add(P, [0.0, 0.0, 1.0], [255, 255, 255], GROUND, uv=uv, idx=tri, style=style,
+        gm.add(P, [0.0, 0.0, 1.0], list(col), GROUND, uv=uv, idx=tri, style=style,
                uv2=None if uv2f is None else uv2f(v[:, 0], v[:, 1]))
         n_ += q.area
     return n_
@@ -16344,7 +16882,7 @@ def main():
     canopy = ((chm > 2.5) & ~bgrow).astype(np.float32)
     canopy = ndimage.zoom(canopy, 0.5, order=1)
     print("Fontvieille podiums…", podium_setup(ways, mnt_f))
-    gm, gz = ground_mesh(yc_ground(solarium_ground(wq_ground(heliport_ground(podium_ground(mnt_ground))))), sea)
+    gm, gz = ground_mesh(peche_ground(yc_ground(solarium_ground(wq_ground(heliport_ground(podium_ground(mnt_ground)))))), sea)
     print("podium walls…", podium_walls(gm, bm, stats), "m")
     print("heliport…", heliport(gm, bm, ortho_hi, stats), "triangles of apron and paint")
     print("west quays…", wq_build(gm, bm, sea, stats), "m of quay wall")
@@ -16382,6 +16920,9 @@ def main():
           "m of wall over the cove")
     print("Pêcheurs garden…", peche_terrace(gm, bm, mnt_f, gz, stats), "m of sea wall,",
           stats.get("peche_walk_m2"), "m2 of walk")
+    peche_entrance(bm, mnt_f, stats)
+    print("Pêcheurs car park front…", stats.get("peche_entrance"))
+    print("north-east tip scrub…", ne_scrub(tm, mns, mnt_f, ortho_hi, bmask, ways, stats), "bushes")
     print("Digue…", digue(bm, tm, Raster(mnt_f), stats), "trees,", stats.get("digue_m"), "m of breakwater")
     print("La Condamine…", condamine(gm, bm, tm, ways, pts, mns, mnt_f, ortho, gz, fps, stats), "orange trees")
     print("parks…", parks(gm, bm, ways, pts, mnt_f, mns, ortho_hi, gz, fps, stats), "parks and gardens")
