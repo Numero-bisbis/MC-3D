@@ -3504,6 +3504,10 @@ def buildings(m, feats, mns, mnt, ortho, stats, facades, photo=None):
             if key == CHAPITEAU:
                 footprint.append(chapiteau(m, mntR, stats))
                 continue
+            if key == YC:
+                footprint += yacht_club(m, mntR, stats)
+                stats["landmarks"] = stats.get("landmarks", 0) + 1
+                continue
             if key == RASCASSE:
                 footprint.append(rascasse(m, mntR, stats))
                 stats["landmarks"] = stats.get("landmarks", 0) + 1
@@ -11321,16 +11325,18 @@ def ras_outline(off=0.0, n_end=14):
     return pts
 
 
-def ras_sign(F, s0, t, z0, text, h=0.5, out=-1.0, board=None):
+def ras_sign(F, s0, t, z0, text, h=0.5, out=-1.0, board=None, ink="#efe6d2", plate=True):
     """A sign board on F's face t (facing out = -1: toward -t, +1: +t),
-    centred on s0, its letters as pale pixels. Returns the board's width."""
+    centred on s0, its letters as pixels (pale, or ink; plate=False: the
+    letters alone, on the wall). Returns the board's width."""
     px = h / 5.0
     cw = 4 * px
     W = len(text) * cw + 2 * px
-    pale = np.array(hexrgb("#efe6d2"), float)
+    pale = np.array(hexrgb(ink), float)
     bc = np.array(hexrgb(board or RAS_BOARD), float)
     a = s0 - W / 2
-    F.box(a - 0.15, a + W + 0.15, t - 0.08, t + 0.08, z0, z0 + h + 0.5, bc, bottom=True)
+    if plate:
+        F.box(a - 0.15, a + W + 0.15, t - 0.08, t + 0.08, z0, z0 + h + 0.5, bc, bottom=True)
     face = t + out * 0.1
     for i, ch in enumerate(text):
         rows = _RAS_FONT.get(ch, ())
@@ -11530,6 +11536,408 @@ def rascasse(m, mntR, stats):
     room = orient(Polygon([F.xy(a0, t0), F.xy(a1, t0), F.xy(a1, t1), F.xy(a0, t1)]), 1.0)
     stats["rascasse"] = {"arches": n_arch, "bays": n_bay, "ground": round(gmin, 2), "eave": RAS_EAVE}
     return orient(unary_union([poly, room]).buffer(0.05, join_style=2), 1.0)
+
+
+# ---------------------------------------------------- Yacht Club de Monaco ----
+# Foster + Partners' clubhouse on Quai Louis II (2014), built like a yacht:
+# white decks stacked round a dark glass body, a round stern (the "bow"
+# tower) at the west end, a louvred white pergola over the top deck.
+# References: the 2021 LiDAR (roof deck 26 m NGF, pergola 28-29, the top
+# storey stops ~70 m along, an open terrace under a white awning beyond
+# it, then a three-storey east block (roof 14-16) and the pool deck level
+# with the road (9 m)); BD TOPO 2244941699 and OSM relation 8269572 for the
+# plan (the OSM outline carries on east over the pool deck, its pool way
+# 585654706); Mapillary 240692661181409 (2014, the harbour face: five
+# white bands over glass, the rounded west end, the pergola on top),
+# 1141356766365043 and 794909941142740 (2016, the round west end: a deck
+# with white rails at each floor, dark mullioned glass behind, a mast with
+# stays), 4674746432542137, 1262691224516187, 200355389026230 (2018-22, the
+# road side: grey-brown stone panels on the two lower floors, glazed
+# doors, the entrance canopy with "YACHT CLUB DE MONACO" in gold on its
+# edge, white-railed decks above) and 1145913775945061 (2021, the roof
+# from the car park above: louvred pergola, deck with tables, parasols).
+YC = "BATIMENT0000002244941699"
+YC_O = (1056528.0, 6303129.0)          # the south deck edge's line, at the bow's tangent
+YC_U = (150.9, 52.6)                   # along the harbour face, west to east (t: out to the harbour)
+YC_W = 19.6                            # m, deck edge to deck edge (LiDAR)
+YC_BOW_S = 0.6                         # where the round west end starts
+YC_S_TALL = 86.5                       # the tall body's east end (LiDAR)
+YC_S_TOP = 70.0                        # the top storey's east end (LiDAR: lower beyond)
+YC_S_EAST = 103.8                      # the east block's east end (BD TOPO)
+YC_LEVELS = (2.6, 6.47, 10.33, 14.2, 18.07, 21.93)   # floor levels, m NGF: quay + five decks
+YC_ROOF = 25.8                         # the top deck (LiDAR 26, rails to 27)
+YC_PERGOLA = 28.6                      # the louvres (LiDAR 28-29)
+YC_DECK_S, YC_DECK_N = 2.0, 1.2        # m the decks stand out of the glass, harbour / road side
+YC_SLAB = 0.75                         # m, the decks' white edge (the photos' broad white bands)
+YC_STONE_TOP = 14.2                    # the road side's stone floors end here
+YC_POOL_Z = 9.2                        # the pool deck (LiDAR 9, level with the road)
+# The pool deck past the east block (OSM outline, this frame).
+YC_DECK_PLAN = [(YC_S_EAST, 0.0), (159.8, 0.0), (159.5, -7.1), (154.6, -7.1), (154.6, -10.3), (149.3, -10.5),
+                (148.9, -12.9), (142.4, -13.1), (142.4, -16.4), (108.6, -16.1), (108.6, -18.8), (YC_S_EAST, -18.8)]
+YC_POOL = (118.3, 134.7, -11.3, -6.0)  # s0, s1, t0, t1 (OSM way 585654706)
+YC_ENTRANCE = (30.0, 52.0)             # the road side's entrance canopy, s from / to
+YC_WHITE = "#f2f1ec"
+YC_GLASS = "#4c5a63"
+YC_MULLION = "#30363b"
+YC_STONE = "#9d9486"                   # grey-brown stone panels (road side)
+YC_TEAK = "#a8895f"
+YC_GOLD = "#c9a65a"
+
+_RAS_FONT.update({
+    "Y": ("101", "101", "010", "010", "010"), "H": ("101", "101", "111", "101", "101"),
+    "T": ("111", "010", "010", "010", "010"), "U": ("101", "101", "101", "101", "111"),
+    "B": ("110", "101", "110", "101", "110"), "D": ("110", "101", "101", "101", "110"),
+    "M": ("101", "111", "111", "101", "101"), "O": ("010", "101", "101", "101", "010"),
+    "N": ("110", "101", "101", "101", "101")})
+
+
+def yc_outline(s_end, ds=0.0, dn=0.0, n_arc=20):
+    """The body's plan in the frame (s along, t out to the harbour; the deck
+    edges at t = 0 and t = -YC_W), inset by ds on the harbour side and dn on
+    the road side, its west end round: (s, t) points, south side first,
+    west round the bow, then the north side back east."""
+    t_s, t_n = -ds, -YC_W + dn
+    tc, r = (t_s + t_n) / 2, (t_s - t_n) / 2
+    pts = [(s_end, t_s)]
+    for ph in np.linspace(0.0, math.pi, n_arc + 1):
+        pts.append((YC_BOW_S - r * math.sin(ph), tc + r * math.cos(ph)))
+    pts.append((s_end, t_n))
+    return pts
+
+
+def yc_st(x, y):
+    """Plan points to the club's frame (s, t)."""
+    u = np.array(YC_U, float) / np.linalg.norm(YC_U)
+    v = np.array([u[1], -u[0]])
+    d = np.column_stack([np.asarray(x, float) - YC_O[0], np.asarray(y, float) - YC_O[1]])
+    return d @ u, d @ v
+
+
+def yc_ground(mnt):
+    """Under the club the terrain is the LiDAR's guess (it slopes from the
+    quay to the road through the building): sunk below the quay floor inside
+    the walls, and the quay in front of the pool deck kept at quay level, so
+    the 3 m ground grid does not run the drop out over the quay."""
+    out = mnt.copy()
+    x0, y0, x1, y1 = 1056500, 6303100, 1056700, 6303200
+    c0, c1 = int((x0 - X0) / RES), int((x1 - X0) / RES)
+    r0, r1 = int((Y1 - y1) / RES), int((Y1 - y0) / RES)
+    rr, cc = np.mgrid[r0:r1, c0:c1]
+    cx, cy = cell_xy(rr.ravel(), cc.ravel())
+    s, t = yc_st(cx, cy)
+    sub = out[r0:r1, c0:c1].ravel()
+    ok = np.isfinite(sub)
+    body = Polygon(yc_outline(YC_S_EAST, 0.0, 3.5))
+    inside = contains_xy(body, s, t) & ok
+    sub[inside] = np.minimum(sub[inside], YC_LEVELS[0] - 0.4)
+    # The pool deck: never above its slab; the quay strip before it level.
+    deck = Polygon(YC_DECK_PLAN)
+    on_deck = contains_xy(deck, s, t) & ok
+    sub[on_deck] = np.minimum(sub[on_deck], YC_POOL_Z - 0.3)
+    front = (s > YC_S_EAST - 1.0) & (s < 163.0) & (t > -2.5) & (t < GRID + 1.5) & ok
+    sub[front] = np.minimum(sub[front], YC_LEVELS[0] - 0.3)
+    out[r0:r1, c0:c1] = sub.reshape(rr.shape)
+    return out
+
+
+def yacht_club(m, mntR, stats):
+    """The Yacht Club de Monaco, built deck by deck. Returns its plan
+    pieces for the building mask."""
+    F = Frame(m, YC_O, YC_U)
+    C = lambda h: np.array(hexrgb(h), float)
+    white, glass_c, mull = C(YC_WHITE), C(YC_GLASS), C(YC_MULLION)
+    stone, teak, soffit = C(YC_STONE), C(YC_TEAK), C("#d6d6d0")
+    pale = C("#e4ded2")
+    bronze = C("#a68b62")
+    green = C("#56763a")
+    L = YC_LEVELS
+    rnd = rng_for(YC)
+    n = {"panes": 0, "posts": 0}
+
+    def xy_poly(pts):
+        return orient(Polygon([F.xy(*p) for p in pts]).buffer(0), 1.0)
+
+    def seg_frame(a, b, ref):
+        """Unit along and out (away from ref) for the segment a-b."""
+        a, b = np.asarray(a, float), np.asarray(b, float)
+        d = b - a
+        Lg = float(np.hypot(*d))
+        if Lg < 1e-6:
+            return None
+        d = d / Lg
+        nrm = np.array([d[1], -d[0]])
+        mid = (a + b) / 2
+        if np.dot(nrm, mid - np.asarray(ref(mid), float)) < 0:
+            nrm = -nrm
+        return d, nrm, Lg
+
+    def spine(lo, hi):
+        tc = -YC_W / 2
+        return lambda p: (min(max(p[0], lo), hi), tc)
+
+    def strip(pts, z0, z1, col, ref, out=0.0, closed=False):
+        """Vertical quads along a polyline of (s, t), facing away from ref."""
+        P = list(pts) + ([pts[0]] if closed else [])
+        for a, b in zip(P[:-1], P[1:]):
+            sf = seg_frame(a, b, ref)
+            if sf is None:
+                continue
+            d, nrm, Lg = sf
+            a2, b2 = np.asarray(a) + nrm * out, np.asarray(b) + nrm * out
+            F.quad((*a2, z0), (*b2, z0), (*b2, z1), (*a2, z1), col, (nrm[0], nrm[1], 0))
+
+    def glazing(pts, z0, z1, ref, floor_, pane=1.55, stone_north=None, fins=False):
+        """A storey of glass along a polyline: panes between dark mullions,
+        lit at random at night. North-facing runs below stone_north are the
+        road side's stone panels instead."""
+        for a, b in zip(pts[:-1], pts[1:]):
+            sf = seg_frame(a, b, ref)
+            if sf is None:
+                continue
+            d, nrm, Lg = sf
+            a = np.asarray(a, float)
+            if stone_north is not None and nrm[1] < -0.6 and z1 <= stone_north + 0.01:
+                # The road side's stone panels, through the storey.
+                zlo = z0 if z0 > L[0] + 0.1 else L[0] - 0.6
+                F.quad((*a, zlo), (*(a + d * Lg), zlo), (*(a + d * Lg), z1 + YC_SLAB), (*a, z1 + YC_SLAB), stone,
+                       (nrm[0], nrm[1], 0))
+                continue
+            # The mullion plane behind, the panes just in front of it.
+            F.quad((*a, z0), (*(a + d * Lg), z0), (*(a + d * Lg), z1), (*a, z1), mull, (nrm[0], nrm[1], 0))
+            k = max(1, int(round(Lg / pane)))
+            w = Lg / k
+            for i in range(k):
+                p0 = a + d * (i * w + 0.05) + nrm * 0.03
+                p1 = a + d * ((i + 1) * w - 0.05) + nrm * 0.03
+                uvs = [np.array([[i + 0.06, floor_ + 0.18]]), np.array([[i + 0.94, floor_ + 0.18]]),
+                       np.array([[i + 0.94, floor_ + 0.9]]), np.array([[i + 0.06, floor_ + 0.9]])]
+                Q = [F.E(*p0, z0 + 0.12), F.E(*p1, z0 + 0.12), F.E(*p1, z1 - 0.1), F.E(*p0, z1 - 0.1)]
+                cm = (p0 + p1) / 2
+                _quad_uv(m, *Q, glass_c, F.want(*cm, (z0 + z1) / 2, nrm[0], nrm[1], 0), uvs, kind=WALL_GLASS,
+                         style=S_GLASS)
+                n["panes"] += 1
+                if fins and i % 2 == 0:
+                    # Bronze sun fins standing out of the glass (road side).
+                    q0 = a + d * (i * w) + nrm * 0.05
+                    q1 = q0 + nrm * 0.45
+                    F.quad((*q0, z0), (*q1, z0), (*q1, z1), (*q0, z1), bronze, (d[0], d[1], 0))
+                    F.quad((*q0, z0), (*q1, z0), (*q1, z1), (*q0, z1), bronze * 0.85, (-d[0], -d[1], 0))
+
+    def deck(pts, z, thick, ref, rails=True, col=None, top_col=None):
+        """A deck slab on a closed plan (s, t), its white edge band, its
+        soffit, and a white rail round the edge."""
+        col = white if col is None else col
+        poly = xy_poly(pts)
+        add_roof(m, poly, z, top_col if top_col is not None else pale, False)
+        add_roof(m, orient(poly, -1.0), z - thick, soffit, False)
+        strip(pts, z - thick, z, col, ref, closed=True)
+        if rails:
+            rail(pts, z, ref, closed=True)
+        return poly
+
+    def rail(pts, z, ref, closed=False, h=1.05, skip=None):
+        """White yacht rails: a handrail, two bars and posts, just inside
+        the edge."""
+        P = list(pts) + ([pts[0]] if closed else [])
+        for a, b in zip(P[:-1], P[1:]):
+            sf = seg_frame(a, b, ref)
+            if sf is None:
+                continue
+            d, nrm, Lg = sf
+            a = np.asarray(a, float) - nrm * 0.12
+            mid = a + d * Lg / 2
+            if skip is not None and skip(mid):
+                continue
+            b = a + d * Lg
+            for zz, hh in ((z + h - 0.09, 0.1), (z + 0.72, 0.045), (z + 0.48, 0.045), (z + 0.24, 0.045)):
+                F.quad((*a, zz), (*b, zz), (*b, zz + hh), (*a, zz + hh), white, (nrm[0], nrm[1], 0))
+                F.quad((*a, zz), (*b, zz), (*b, zz + hh), (*a, zz + hh), white * 0.86, (-nrm[0], -nrm[1], 0))
+            F.quad((*a, z + h + 0.01), (*b, z + h + 0.01), (*(b - nrm * 0.07), z + h + 0.01),
+                   (*(a - nrm * 0.07), z + h + 0.01), white, (0, 0, 1))
+            k = max(1, int(Lg / 1.8))
+            for i in range(k + 1):
+                p = a + d * (i * Lg / k)
+                F.quad((*(p - d * 0.025), z), (*(p + d * 0.025), z), (*(p + d * 0.025), z + h),
+                       (*(p - d * 0.025), z + h), white, (nrm[0], nrm[1], 0))
+                n["posts"] += 1
+
+    # ---- the tall body: glass storeys, decks, the round west end ----
+    ref_body = spine(YC_BOW_S, YC_S_TALL)
+    ref_top = spine(YC_BOW_S, YC_S_TOP)
+    gpts = yc_outline(YC_S_TALL, YC_DECK_S, YC_DECK_N)
+    gpts_top = yc_outline(YC_S_TOP, YC_DECK_S, YC_DECK_N)
+    for i in range(len(L)):
+        z0 = L[i]
+        z1 = (L[i + 1] if i + 1 < len(L) else YC_ROOF) - YC_SLAB
+        top = i == len(L) - 1
+        pts = gpts_top if top else gpts
+        ref = ref_top if top else ref_body
+        # East end: closed with glass too (above the east block's roof).
+        endp = [pts[-1], pts[0]]
+        glazing(pts, z0, z1, ref, i, stone_north=YC_STONE_TOP)
+        if top or z0 >= YC_STONE_TOP - 0.01:
+            glazing(endp, z0, z1, ref, i)
+        # The deck over this storey.
+        z_deck = (L[i + 1] if i + 1 < len(L) else YC_ROOF)
+        dpts = yc_outline(YC_S_TOP if top else YC_S_TALL)
+        deck(dpts, z_deck, YC_SLAB, ref, rails=True,
+             top_col=(pale if not top else C("#e8e3d8")))
+    # The road side's two stone floors (the road climbs from about 7 m at
+    # the bow to 8-9 at the east end): stone panels from the quay floor up
+    # to the third deck, glazed doors and the entrance under a canopy.
+    tN = -YC_W + YC_DECK_N
+    zb = L[0] - 0.6
+    # Panel joints: thin darker lines every 1.5 m, a band every storey.
+    for s_ in np.arange(YC_BOW_S + 1.5, YC_S_TALL, 1.5):
+        F.box(s_ - 0.02, s_ + 0.02, tN - 0.04, tN - 0.02, zb, YC_STONE_TOP - 0.45, stone * 0.8, top=False,
+              sides="t")
+    for zz in (L[1], L[2]):
+        F.box(YC_BOW_S, YC_S_TALL, tN - 0.04, tN - 0.02, zz - 0.02, zz + 0.02, stone * 0.8, top=False, sides="t")
+    # Glazed doors and windows in the stone: the entrance and a few lights.
+    e0, e1 = YC_ENTRANCE
+    for k_, s_ in enumerate(np.arange(e0 + 1.0, e1 - 1.0, 2.2)):
+        F.glass("-t", tN - 0.05, s_, s_ + 1.9, L[1] + 0.3, L[2] - 0.4, k_, 1)
+    for k_, s_ in enumerate(np.arange(8.0, YC_S_TALL - 4.0, 4.5)):
+        if e0 - 2 < s_ < e1 + 1:
+            continue
+        F.glass("-t", tN - 0.05, s_, s_ + 0.9, L[2] + 0.6, L[3] - 0.9, k_, 2)
+    # The entrance canopy over the pavement, the name in gold on its edge.
+    zc = L[2] + 0.2
+    F.box(e0, e1, tN - 2.6, tN, zc, zc + 0.55, white, bottom=True)
+    for s_ in np.linspace(e0 + 0.6, e1 - 0.6, 6):
+        F.box(s_ - 0.12, s_ + 0.12, tN - 2.45, tN - 2.2, zc - 0.25, zc, soffit)
+    text = "YACHT CLUB DE MONACO"
+    hh = 0.42
+    W_ = len(text) * 4 * hh / 5
+    ras_sign(F, (e0 + e1) / 2, tN - 2.62, zc - 0.13, text, h=hh, out=-1.0, ink=YC_GOLD, plate=False)
+    stats["yc_sign_w"] = round(W_, 1)
+    # Bronze fins on the road side's glass above the stone.
+    for i in range(3, len(L)):
+        z0 = L[i]
+        z1 = (L[i + 1] if i + 1 < len(L) else YC_ROOF) - YC_SLAB
+        s_end = YC_S_TOP if i == len(L) - 1 else YC_S_TALL
+        for k_, s_ in enumerate(np.arange(YC_BOW_S + 0.8, s_end - 0.3, 3.1)):
+            F.box(s_ - 0.04, s_ + 0.04, tN - 0.5, tN - 0.03, z0, z1, bronze)
+
+    # ---- the round west end's mast, with yards and stays ----
+    mx, my = F.xy(YC_BOW_S - 2.5, -YC_W / 2)
+    _cyl(m, mx, my, YC_ROOF, YC_ROOF + 13.0, 0.16, white, 8)
+    for zz, half in ((YC_ROOF + 9.5, 3.2), (YC_ROOF + 11.8, 1.8)):
+        F.box(YC_BOW_S - 2.6, YC_BOW_S - 2.4, -YC_W / 2 - half, -YC_W / 2 + half, zz, zz + 0.12, white, bottom=True)
+    for tt in (-YC_W / 2 - 3.1, -YC_W / 2 + 3.1):
+        a_ = np.array([YC_BOW_S - 2.5, tt])
+        F.quad((*a_, YC_ROOF + 9.55), (*(a_ + [0.03, 0]), YC_ROOF + 9.55), (*(a_ + [3.0, 0]), YC_ROOF + 0.9),
+               (*(a_ + [2.97, 0]), YC_ROOF + 0.9), C("#d8d8d8"), (0, 1, 0))
+    # The club's burgee and Monaco's flag on the yard.
+    for tt, cols in ((-YC_W / 2 - 2.6, ("#cf2e2e", "#f4f2ee")), (-YC_W / 2 + 2.6, ("#1f4c8f", "#f4f2ee"))):
+        for j, cc_ in enumerate(cols):
+            zz = YC_ROOF + 8.9 - j * 0.45
+            F.quad((YC_BOW_S - 2.5, tt, zz - 0.45), (YC_BOW_S - 2.5 + 1.3, tt, zz - 0.45),
+                   (YC_BOW_S - 2.5 + 1.3, tt, zz), (YC_BOW_S - 2.5, tt, zz), C(cc_), (0, 1, 0))
+            F.quad((YC_BOW_S - 2.5, tt, zz - 0.45), (YC_BOW_S - 2.5 + 1.3, tt, zz - 0.45),
+                   (YC_BOW_S - 2.5 + 1.3, tt, zz), (YC_BOW_S - 2.5, tt, zz), C(cc_), (0, -1, 0))
+
+    # ---- the top deck: louvred pergola, tables, parasols ----
+    # Teak on the middle of the deck.
+    F.quad((40.0, -YC_W + 1.5, YC_ROOF + 0.02), (YC_S_TOP - 0.5, -YC_W + 1.5, YC_ROOF + 0.02),
+           (YC_S_TOP - 0.5, -1.5, YC_ROOF + 0.02), (40.0, -1.5, YC_ROOF + 0.02), teak, (0, 0, 1))
+    p0, p1, q0, q1 = -6.0, 40.0, -15.5, -4.5
+    for s_ in np.arange(p0, p1 + 0.1, 5.75):
+        for t_ in (q0, q1):
+            F.box(s_ - 0.12, s_ + 0.12, t_ - 0.12, t_ + 0.12, YC_ROOF, YC_PERGOLA, white, top=False)
+    for t_ in (q0, q1):
+        F.box(p0 - 0.3, p1 + 0.3, t_ - 0.18, t_ + 0.18, YC_PERGOLA - 0.5, YC_PERGOLA, white, bottom=True)
+    for s_ in np.arange(p0, p1 + 0.1, 0.7):
+        F.box(s_ - 0.09, s_ + 0.09, q0 - 0.4, q1 + 0.4, YC_PERGOLA - 0.05, YC_PERGOLA + 0.32, white, bottom=True)
+    # A glass lounge under the pergola's west half and the stair up to it.
+    F.box(4.0, 22.0, -13.0, -7.0, YC_ROOF, YC_ROOF + 2.9, white * 0.97, bottom=False, sides="")
+    for face, c_, a0_, a1_ in (("+t", -7.0, 4.0, 22.0), ("-t", -13.0, 4.0, 22.0), ("-s", 4.0, -13.0, -7.0),
+                               ("+s", 22.0, -13.0, -7.0)):
+        k = max(1, int(round((a1_ - a0_) / 1.6)))
+        for i in range(k):
+            F.glass(face, c_, a0_ + i * (a1_ - a0_) / k + 0.04, a0_ + (i + 1) * (a1_ - a0_) / k - 0.04,
+                    YC_ROOF + 0.1, YC_ROOF + 2.75, i, 6)
+    # Tables and closed parasols on the teak.
+    n_tab = 0
+    for s_ in np.arange(43.0, YC_S_TOP - 2.0, 3.6):
+        for t_ in np.arange(-YC_W + 3.2, -2.5, 3.4):
+            F.box(s_ - 0.45, s_ + 0.45, t_ - 0.45, t_ + 0.45, YC_ROOF + 0.72, YC_ROOF + 0.78, white, bottom=True)
+            F.box(s_ - 0.06, s_ + 0.06, t_ - 0.06, t_ + 0.06, YC_ROOF, YC_ROOF + 0.72, white * 0.9, top=False)
+            for dt in (-0.75, 0.75):
+                F.box(s_ - 0.22, s_ + 0.22, t_ + dt - 0.2, t_ + dt + 0.2, YC_ROOF, YC_ROOF + 0.45, white * 0.95)
+            n_tab += 1
+            if (n_tab % 2) == 0:
+                x_, y_ = F.xy(s_ + 1.8, t_ + 1.7)
+                _cyl(m, x_, y_, YC_ROOF, YC_ROOF + 2.2, 0.04, white, 5)
+                _cyl(m, x_, y_, YC_ROOF + 1.2, YC_ROOF + 2.5, 0.16, white * 0.97, 6)
+    stats["yc_tables"] = n_tab
+    # The open terrace east of the top storey, under a white awning.
+    for s_c in (74.5, 82.0):
+        sq = xy_poly([(s_c - 3.6, -YC_W + 1.6), (s_c + 3.6, -YC_W + 1.6), (s_c + 3.6, -1.6), (s_c - 3.6, -1.6)])
+        add_cap(m, sq, L[5] + 2.7, 0.7, white, PLAIN)
+        add_roof(m, orient(sq, -1.0), L[5] + 2.7, white * 0.8, False)
+        for (ds_, dt_) in ((-3.4, -YC_W + 1.8), (3.4, -YC_W + 1.8), (-3.4, -1.8), (3.4, -1.8)):
+            F.box(s_c + ds_ - 0.06, s_c + ds_ + 0.06, dt_ - 0.06, dt_ + 0.06, L[5], L[5] + 2.7, white, top=False)
+
+    # ---- the east block: three storeys, a planted roof terrace ----
+    E0, E1 = YC_S_TALL, YC_S_EAST
+    ref_e = spine(E0 - 30.0, E1)
+    epts = [(E1, -YC_DECK_S), (E0, -YC_DECK_S)]
+    for i in range(3):
+        z0, z1 = L[i], L[i + 1] - YC_SLAB
+        glazing(epts, z0, z1, ref_e, i)
+        if z0 >= YC_POOL_Z - 1.0:
+            glazing([(E1 - 0.0, -YC_W + YC_DECK_N), (E1, -YC_DECK_S)], max(z0, YC_POOL_Z), z1, ref_e, i)
+        rect = [(E0 - 0.2, 0.0), (E1, 0.0), (E1, -YC_W), (E0 - 0.2, -YC_W)]
+        deck(rect, L[i + 1], YC_SLAB, ref_e, rails=(i == 2), top_col=pale)
+    F.box(E0, E1, -YC_W + YC_DECK_N - 0.02, -YC_W + YC_DECK_N + 0.6, zb, L[3] - 0.45, stone, top=False, sides="t")
+    for s_ in np.arange(E0 + 1.5, E1, 1.5):
+        F.box(s_ - 0.02, s_ + 0.02, -YC_W + YC_DECK_N - 0.04, -YC_W + YC_DECK_N - 0.02, zb, L[3] - 0.45,
+              stone * 0.8, top=False, sides="t")
+    for s_ in np.arange(E0 + 2.0, E1 - 1.0, 3.0):
+        for t_ in (-3.0, -YC_W + 3.0):
+            F.box(s_ - 0.6, s_ + 0.6, t_ - 0.6, t_ + 0.6, L[3], L[3] + 0.55, stone * 1.1)
+            F.box(s_ - 0.5, s_ + 0.5, t_ - 0.5, t_ + 0.5, L[3] + 0.55, L[3] + 1.1 + rnd.uniform(0, 0.5),
+                  green * rnd.uniform(0.85, 1.1))
+
+    # ---- the pool deck, level with the road, over the quay's arcade ----
+    D0 = YC_S_EAST
+    s_front = [(159.8, 0.0), (D0, 0.0)]
+    ref_d = spine(D0 - 40.0, 160.0)
+    # The arcade on the quay: glass behind white piers, a white band.
+    glazing([(159.8, -1.6), (D0, -1.6)], L[0], L[1] - 0.2, ref_d, 0, pane=2.2)
+    for s_ in np.arange(D0 + 0.2, 159.8, 5.5):
+        F.box(s_ - 0.25, s_ + 0.25, -0.5, 0.0, L[0] - 0.4, L[1], white, top=False)
+    F.box(D0, 159.8, -1.6, 0.0, L[1] - 0.2, L[1] + 0.05, soffit, top=False, bottom=True, sides="")
+    F.box(D0, 159.8, -0.25, 0.0, L[1], YC_POOL_Z - 0.4, white * 0.98, top=False, sides="T")
+    for k_, s_ in enumerate(np.arange(D0 + 1.2, 159.0, 2.75)):
+        F.glass("+t", 0.0, s_, s_ + 2.2, L[1] + 0.5, YC_POOL_Z - 0.75, k_, 1)
+    F.box(158.9, 159.8, -6.4, 0.0, L[0] - 0.5, YC_POOL_Z - 0.4, white * 0.95, top=False, sides="S")
+    dpoly = deck(YC_DECK_PLAN, YC_POOL_Z, 0.4, ref_d, rails=False, top_col=C("#d9cfbd"))
+    rail([(D0, 0.0), (159.8, 0.0), (159.5, -7.1)], YC_POOL_Z, ref_d)
+    # The pool: water, a white coping; loungers along both sides.
+    s0, s1, t0, t1 = YC_POOL
+    F.box(s0 - 0.5, s1 + 0.5, t0 - 0.5, t1 + 0.5, YC_POOL_Z, YC_POOL_Z + 0.08, white, sides="stST")
+    F.quad((s0, t0, YC_POOL_Z + 0.1), (s1, t0, YC_POOL_Z + 0.1), (s1, t1, YC_POOL_Z + 0.1), (s0, t1, YC_POOL_Z + 0.1),
+           C("#3fb2cf"), (0, 0, 1))
+    for s_ in np.arange(s0 + 0.8, s1 - 0.5, 1.6):
+        for t_ in (t1 + 1.6, t0 - 1.6):
+            F.box(s_ - 0.32, s_ + 0.32, t_ - 0.95, t_ + 0.95, YC_POOL_Z, YC_POOL_Z + 0.38, white)
+    for s_ in (s0 - 4.0, s1 + 4.0):
+        x_, y_ = F.xy(s_, (t0 + t1) / 2)
+        _cyl(m, x_, y_, YC_POOL_Z, YC_POOL_Z + 2.4, 0.05, white, 5)
+        _cyl(m, x_, y_, YC_POOL_Z + 1.5, YC_POOL_Z + 2.7, 1.4, white * 0.97, 8)
+    # White cabanas on the deck's east part.
+    for (s_, t_) in ((142.0, -4.0), (148.0, -4.0), (112.0, -13.5)):
+        F.box(s_ - 1.8, s_ + 1.8, t_ - 1.8, t_ + 1.8, YC_POOL_Z, YC_POOL_Z + 2.4, white * 0.96, top=False,
+              sides="stS")
+        sq = xy_poly([(s_ - 2.0, t_ - 2.0), (s_ + 2.0, t_ - 2.0), (s_ + 2.0, t_ + 2.0), (s_ - 2.0, t_ + 2.0)])
+        add_cap(m, sq, YC_POOL_Z + 2.4, 1.0, white, PLAIN)
+
+    body = xy_poly(yc_outline(YC_S_TALL))
+    east = xy_poly([(YC_S_TALL - 0.5, 0.0), (YC_S_EAST, 0.0), (YC_S_EAST, -YC_W), (YC_S_TALL - 0.5, -YC_W)])
+    stats["yacht_club"] = {"panes": n["panes"], "rail_posts": n["posts"], "decks": len(L)}
+    return [body, east, dpoly]
 
 
 def rocher_ramparts(m, ways, pts, mnt, stats):
@@ -16474,7 +16882,7 @@ def main():
     canopy = ((chm > 2.5) & ~bgrow).astype(np.float32)
     canopy = ndimage.zoom(canopy, 0.5, order=1)
     print("Fontvieille podiums…", podium_setup(ways, mnt_f))
-    gm, gz = ground_mesh(peche_ground(solarium_ground(wq_ground(heliport_ground(podium_ground(mnt_ground))))), sea)
+    gm, gz = ground_mesh(peche_ground(yc_ground(solarium_ground(wq_ground(heliport_ground(podium_ground(mnt_ground)))))), sea)
     print("podium walls…", podium_walls(gm, bm, stats), "m")
     print("heliport…", heliport(gm, bm, ortho_hi, stats), "triangles of apron and paint")
     print("west quays…", wq_build(gm, bm, sea, stats), "m of quay wall")

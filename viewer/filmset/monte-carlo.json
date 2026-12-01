@@ -29,7 +29,7 @@
    43.7457566
   ]
  ],
- "triangles": 6863929,
+ "triangles": 6944671,
  "tunnel": true,
  "drive": {
   "file": "monte-carlo-drive.png",
@@ -55,11 +55,11 @@
    ]
   ]
  },
- "buildings": 2906,
+ "buildings": 2905,
  "dropped": 61,
  "rooftop": 127,
  "roof_plants": 106,
- "levels": 2908,
+ "levels": 2907,
  "towers": 10,
  "trees": 3830,
  "yachts": 940,
@@ -72,7 +72,7 @@
   643,
   133,
   1,
-  187,
+  186,
   433
  ],
  "balconies": 1074,
@@ -81,9 +81,13 @@
   "roof": 48.6,
   "windows": 46
  },
- "landmarks": 13,
+ "landmarks": 14,
  "verandas": 3,
  "hdp": 1,
+ "conseil_national": {
+  "storeys_glazed": 832,
+  "base": 46.0
+ },
  "yc_sign_w": 6.7,
  "yc_tables": 35,
  "yacht_club": {
@@ -156,7 +160,7 @@
  ],
  "photo_facade_colours": 56,
  "photo_facade_types": 38,
- "photo_roofs": 2831,
+ "photo_roofs": 2830,
  "photo_lean": [
   0.010000000000000342,
   -0.019999999999999685
@@ -185,7 +189,7 @@
  "heliport_tris": 33101,
  "heliport_m2": 4036,
  "west_quay_wall_m": 3419,
- "tunnel_portals": 44,
+ "tunnel_portals": 43,
  "road_m": 82250,
  "kerb_m": 63099,
  "lamps": 1851,
@@ -235,17 +239,25 @@
  "rocher_trees": 236,
  "rampart_m": 1115,
  "rampart_cannons": 16,
- "rocher_garden_path_m2": 3923,
+ "rocher_garden_path_m2": 2847,
+ "ne_tip_path_m2": 752,
+ "ne_tip_steps": 95,
  "rocher_benches": 27,
  "palais_sq_m2": 1938,
  "palais_grey_m2": 1299,
- "rocher_sett_m2": 26403,
+ "rocher_sett_m2": 26407,
  "rocher_brick_m2": 734,
  "barbe_m": 152,
  "barbe_steps": 94,
  "barbe_wall_m": 87,
  "peche_walk_m2": 482,
  "peche_seawall_m": 139,
+ "peche_entrance": {
+  "yard": 12.5,
+  "arches": 6,
+  "ramps": 2
+ },
+ "ne_tip_bushes": 220,
  "solarium_tiers": 6,
  "solarium_m": 143.0,
  "digue_m": 348.6,
@@ -257,15 +269,15 @@
  "gastaud_olives": 10,
  "gastaud_statue": 1,
  "conda_orange_trees": 67,
- "park_lawn_m2": 91665,
+ "park_lawn_m2": 91684,
  "park_path_m2": 21327,
- "park_bed_m2": 68349,
+ "park_bed_m2": 68358,
  "park_flowers_m2": 2462,
  "park_paved_m2": 4534,
  "parks": 44,
  "track_clear": true,
- "roof_kit": 4214,
- "roof_texels_per_m": 3.27,
+ "roof_kit": 4155,
+ "roof_texels_per_m": 3.28,
  "sources": [
   "IGN LiDAR HD MNT/MNS (Etalab 2.0)",
   "IGN BD TOPO (Etalab 2.0)",
