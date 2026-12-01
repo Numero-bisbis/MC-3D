@@ -29,7 +29,7 @@
    43.7457566
   ]
  ],
- "triangles": 6860654,
+ "triangles": 6863929,
  "tunnel": true,
  "drive": {
   "file": "monte-carlo-drive.png",
@@ -55,35 +55,42 @@
    ]
   ]
  },
- "buildings": 2907,
+ "buildings": 2906,
  "dropped": 61,
  "rooftop": 127,
  "roof_plants": 106,
- "levels": 2909,
+ "levels": 2908,
  "towers": 10,
  "trees": 3830,
- "yachts": 942,
- "real_floors": 1335,
+ "yachts": 940,
+ "real_floors": 1334,
  "styles": [
   565,
   272,
   7,
   663,
   643,
-  134,
+  133,
   1,
   187,
   433
  ],
- "balconies": 1079,
- "shop_buildings": 223,
+ "balconies": 1074,
+ "shop_buildings": 222,
  "prison": {
   "roof": 48.6,
   "windows": 46
  },
- "landmarks": 12,
+ "landmarks": 13,
  "verandas": 3,
  "hdp": 1,
+ "yc_sign_w": 6.7,
+ "yc_tables": 35,
+ "yacht_club": {
+  "panes": 679,
+  "rail_posts": 942,
+  "decks": 6
+ },
  "casino_halls": 6,
  "rascasse": {
   "arches": 15,
@@ -148,8 +155,8 @@
   20.7
  ],
  "photo_facade_colours": 56,
- "photo_facade_types": 39,
- "photo_roofs": 2832,
+ "photo_facade_types": 38,
+ "photo_roofs": 2831,
  "photo_lean": [
   0.010000000000000342,
   -0.019999999999999685
@@ -159,11 +166,11 @@
  "mareterra_trees": 120,
  "boats_by_berth": {
   "alongside": 7,
-  "stern-to": 880,
-  "photo outline": 39,
+  "stern-to": 879,
+  "photo outline": 38,
   "marina": 16
  },
- "day_boats": 442,
+ "day_boats": 441,
  "sailing_yachts": 34,
  "quay_wall_m": 2471,
  "bridges": 29,
@@ -180,22 +187,22 @@
  "west_quay_wall_m": 3419,
  "tunnel_portals": 44,
  "road_m": 82250,
- "kerb_m": 63101,
+ "kerb_m": 63099,
  "lamps": 1851,
  "spectators": 5551,
- "sidewalk_m2": 56809,
+ "sidewalk_m2": 56800,
  "kerb_stone_m": 13051,
  "kerb_red_white_m": 820,
  "hairpin_wall_m": 87,
  "allee_shops": 10,
  "casino_apron_m2": 1902,
  "cafe_parasols": 16,
- "balustrade_m": 496,
+ "balustrade_m": 495,
  "side_street_steps_m": 355,
- "street_railing_m": 338,
+ "street_railing_m": 342,
  "garden_wall_m": 510,
- "street_wall_up_m": 968,
- "street_wall_down_m": 496,
+ "street_wall_up_m": 970,
+ "street_wall_down_m": 497,
  "carpark_doors": 1,
  "grid_slots": 20,
  "ostende_parapet_m": 421,
@@ -257,7 +264,7 @@
  "park_paved_m2": 4534,
  "parks": 44,
  "track_clear": true,
- "roof_kit": 4160,
+ "roof_kit": 4214,
  "roof_texels_per_m": 3.27,
  "sources": [
   "IGN LiDAR HD MNT/MNS (Etalab 2.0)",
