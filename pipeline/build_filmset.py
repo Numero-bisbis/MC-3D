@@ -1314,10 +1314,17 @@ def paint_ground(ways, mnt, sea, bmask, canopy, ortho, shadow=None, roofs=None):
     for t, pts, closed in ways:
         if closed and (t.get("leisure") == "swimming_pool" or t.get("amenity") == "fountain"
                        or (t.get("natural") == "water" and t.get("water") != "harbour")):
+            if JG is not None and t.get("natural") == "water" and JG["zone"].contains(Polygon(pts).representative_point()):
+                continue                # the Japanese Garden's ponds: below
             if t.get("leisure") == "swimming_pool" and t.get("sport") == "swimming":
                 race_pool(d, xy, pts, px)
             else:
                 poly(pts, "#3e98a8")
+    if JG is not None:
+        for q in to_polys(JG["water"]):
+            poly(np.asarray(q.exterior.coords), "#2f5246")
+        for q in to_polys(JG.get("slabs") or Polygon()):
+            poly(np.asarray(q.exterior.coords), PARK_GREY)
     # Under the park slabs: plain grey, so the map only gives them shade
     # (the viewer draws their grass, grit and beds; see parks()).
     if PARKS is not None and not PARKS["slabs"].is_empty:
@@ -3653,6 +3660,12 @@ def buildings(m, feats, mns, mnt, ortho, stats, facades, photo=None):
             if key == YC:
                 footprint += yacht_club(m, mntR, stats)
                 stats["landmarks"] = stats.get("landmarks", 0) + 1
+                continue
+            if key == JG_PAVILION_KEY:
+                footprint.append(poly)          # jardin_japonais() builds the covered terrace
+                continue
+            if key == JG_STAIRS_KEY:
+                footprint.append(jg_stairhouse(m, poly, mntR, stats))
                 continue
             if key == RASCASSE:
                 footprint.append(rascasse(m, mntR, stats))
@@ -7473,6 +7486,8 @@ def no_tree_zones(ways):
     if QA is not None:
         out.append(QA["poly"].buffer(3.0))         # quai_albert() plants its own pines
     out.append(digue_zone())                       # digue() plants the abutment's walk
+    if JG is not None:
+        out.append(JG["zone"].buffer(0.5))          # jardin_japonais() plants its own
     if FM is not None:
         out += [c.buffer(1.0) for c in FM["courts"]]
     if TUNNEL is not None and "open_ground" in TUNNEL:
@@ -15973,6 +15988,1011 @@ def wq_palms(m, mns, mnt, bmask, placed, rnd, stats):
     return k
 
 
+# ------------------------------------------------------- Jardin Japonais ----
+# The Japanese Garden on Avenue Princesse Grace (Yasuo Beppu, 1994; 7,000 m2
+# on the roof slab of a coach park, between the Grimaldi Forum and
+# Mareterra). Until now it was a generic park: a flat OSM pond, the photo's
+# paths and the LiDAR's trees as Riviera broadleaves round a white box. Now
+# it is laid out piece by piece:
+#   * the koi pond (OSM basin 156242244, redrawn on the IGN 20 cm photo):
+#     the big pond along the covered pavilion, a wooded island reached by
+#     the red lacquered arched bridge, a granite slab bridge over the neck
+#     to the lower pond, stepping stones to the iris marsh in the south
+#     with its zigzag plank bridge (yatsuhashi), a pebble beach (suhama) at
+#     the north tip, rocks along the banks and in the water, a waterfall
+#     tumbling over rocks off the wooded hill on the west side;
+#   * the covered terrace over the pond (OSM 156242222, "pavillon depuis
+#     lequel on peut admirer les carpes koï"; the LiDAR's ridge at 12.1 m),
+#     the little tea house (Maison de thé) beside the dry garden of raked
+#     Cap Corse gravel with its rock islands (karesansui), a small rest
+#     shelter on the hill, and the stair house of the Parking Viaduc on the
+#     east edge dressed the same way;
+#   * the tiled gates (north on the Grimaldi Forum's plaza, OSM 1342399621;
+#     south down to the Portier), the wall along the avenue (grey stone,
+#     a white plaster band, a coping of dark tiles: Mapillary 2025), stone
+#     lanterns (kasuga and yukimi), the source stone at the north gate;
+#   * the planting: cloud-pruned pines (niwaki), red and green Japanese
+#     maples, olives, clipped azalea mounds (karikomi), bamboo, irises, on
+#     the LiDAR's crowns; olives on the lawn of the 2024 east extension.
+# References: IGN BD ORTHO 20 cm and LiDAR HD 2021, OpenStreetMap, Mapillary
+# (the avenue wall, 2025), visitmonaco.com, provencelovers.fr (red arched
+# wooden bridge, pebble islands, the Maison de thé "Jardin de Grâce" next to
+# the dry landscape of Cap Corse stones, the covered terrace "open on the
+# big basin", Awaji tiles on the main gate), cityzeum.com (azaleas,
+# rhododendrons, camellias, Japanese maples, olive and pine, bamboo). A
+# recent aerial view (2024-25, after Mareterra) was looked at for the east
+# lawn only; nothing is traced from it.
+JG_NAME = "Jardin Japonais"
+JG = None                                   # set by jg_setup()
+JG_X, JG_Y = 1056000.0, 6303000.0
+
+
+def _j(pts):
+    return [(JG_X + x, JG_Y + y) for x, y in pts]
+
+
+JG_BOX = (1056776.0, 6303632.0, 1056862.0, 6303784.0)
+JG_FLOOR = 7.7                              # m NGF, the garden's slab (LiDAR 7.4-8.3; hills to 9.3 on the west)
+JG_WATER = 7.25                             # the ponds' surface
+JG_EAST_X = 1056826.0                       # east of this the 2021 LiDAR is Mareterra's building site
+# Water, local metres (+JG_X, +JG_Y), traced on the 20 cm photo.
+JG_POND_N = _j([(806.6, 746.6), (808.0, 750.2), (810.6, 752.0), (813.5, 752.7), (816.6, 752.4), (818.9, 751.3),
+                (819.6, 749.6), (820.0, 744.0), (820.3, 739.0), (820.7, 735.0), (821.3, 730.0), (821.3, 724.6),
+                (819.6, 721.6), (816.8, 720.4), (815.2, 718.4), (812.4, 718.4), (809.6, 720.0), (806.8, 720.6),
+                (804.8, 722.4), (805.0, 725.8), (806.4, 729.0), (807.6, 732.2), (809.0, 733.6), (809.5, 735.8),
+                (808.8, 738.0), (807.4, 740.0), (806.6, 743.0)])
+JG_NECK = _j([(812.3, 713.6), (815.7, 713.6), (815.7, 720.0), (812.3, 720.0)])
+JG_POND_S = _j([(804.8, 712.4), (807.4, 714.8), (810.6, 715.4), (812.8, 714.4), (815.2, 715.2), (817.6, 714.4),
+                (818.4, 711.0), (817.2, 706.8), (815.4, 703.2), (813.6, 701.6), (810.6, 701.4), (808.0, 702.4),
+                (805.6, 704.6), (804.6, 708.2)])
+JG_FORD = _j([(808.8, 698.8), (814.0, 698.8), (814.0, 702.6), (808.8, 702.6)])
+JG_MARSH = _j([(814.4, 699.9), (811.4, 692.4), (807.6, 682.6), (803.6, 680.4), (800.4, 680.8), (794.4, 687.4),
+               (793.2, 692.4), (796.6, 694.0), (801.4, 694.8), (805.7, 696.7), (808.6, 701.2)])
+JG_ISLAND = _j([(813.7, 731.4), (815.9, 731.4), (816.7, 733.6), (816.4, 738.4), (815.9, 740.8), (814.3, 740.9),
+                (813.6, 738.0), (813.3, 734.2)])
+JG_ISLETS = [(1056809.4, 6303709.2, 0.9), (1056813.8, 6303706.8, 0.55), (1056802.0, 6303688.6, 0.7)]
+JG_BEACH = _j([(809.2, 750.4), (810.6, 753.6), (813.6, 755.0), (816.6, 754.6), (818.6, 752.8), (816.6, 752.2),
+               (813.5, 752.4), (810.6, 751.7)])
+JG_STREAM = _j([(806.0, 756.0), (804.6, 752.6), (803.4, 749.4), (803.4, 746.6), (805.0, 744.8)])
+JG_FALL = (_j([(805.6, 744.6)])[0], _j([(807.0, 744.4)])[0])     # the lip, and toward the pond
+JG_FALL_TOP = JG_WATER + 1.45
+JG_RED_BRIDGE = (_j([(808.6, 735.9)])[0], _j([(814.2, 735.6)])[0])  # OSM 849750220 + 1089844305
+JG_SLAB_BRIDGE = (_j([(811.3, 717.3)])[0], _j([(816.7, 716.0)])[0])  # OSM 156251965
+JG_FORD_LINE = (_j([(808.2, 700.9)])[0], _j([(814.6, 700.0)])[0])   # OSM 1004443715, "ford", surface rock
+JG_YATSU = _j([(793.0, 692.8), (796.4, 689.2), (798.6, 690.2), (800.6, 686.2), (802.0, 686.6), (803.0, 682.2)])
+JG_PAVILION = _j([(820.6, 735.9), (819.7, 749.9), (827.7, 750.4), (828.6, 736.4)])   # OSM 156242222
+JG_TEA = (_j([(789.6, 700.3)])[0], (0.0, 1.0), 6.4, 4.6)             # corner, along, length, depth
+JG_DRY = _j([(787.6, 711.2), (794.6, 711.2), (794.6, 721.0), (787.6, 721.0)])
+JG_DRY_ROCKS = [(1056789.6, 6303718.4, 0.75, 0.9), (1056790.5, 6303717.6, 0.4, 0.45),
+                (1056792.6, 6303713.6, 0.6, 0.6), (1056792.0, 6303714.4, 0.3, 0.35),
+                (1056789.0, 6303713.2, 0.35, 0.3)]     # x, y, radius, height
+JG_GATE_N = _j([(817.6, 775.6), (822.9, 773.9), (824.0, 777.4), (818.7, 779.1)])   # OSM 1342399621
+JG_GATE_S = (_j([(790.6, 661.3)])[0], (1.0, 0.32), 4.6, 3.0)        # centre, along, width, depth (20 cm photo)
+JG_AZUMAYA = _j([(791.4, 737.6)])[0]                                 # small roof on the hill (20 cm photo)
+JG_PAVILION_KEY = "BATIMENT0000000074070281"                         # BD TOPO: the covered terrace
+JG_STAIRS_KEY = "BATIMENT0000002476006731"                           # BD TOPO: Parking Viaduc's stair house
+JG_SOURCE = _j([(822.4, 769.4)])[0]                                  # the Pierre Fontaine, left of the north gate
+JG_LANTERNS = [(_j([(819.0, 733.6)])[0], "kasuga"), (_j([(815.0, 739.6)])[0], "yukimi"),
+               (_j([(817.6, 770.2)])[0], "kasuga"), (_j([(808.0, 749.6)])[0], "yukimi"),
+               (_j([(818.6, 713.0)])[0], "yukimi"), (_j([(795.6, 703.6)])[0], "kasuga"),
+               (_j([(795.4, 716.4)])[0], "oribe"), (_j([(806.6, 700.4)])[0], "oribe"),
+               (_j([(803.2, 731.4)])[0], "kasuga"), (_j([(791.6, 666.8)])[0], "kasuga"),
+               (_j([(829.4, 744.0)])[0], "oribe")]
+JG_TILE = "#585d63"                         # grey Japanese roof tiles (kawara)
+JG_WOOD = "#4a3a2e"                         # dark stained timber
+JG_PLASTER = "#efece4"                      # white plaster
+JG_LACQUER = "#c0392b"                      # the red bridge (vermilion lacquer)
+JG_GRANITE = "#a9a59b"
+JG_MOSS = "#6e9446"                          # the lawns under the trees: moss-green, softer than the parks'
+JG_WALL_STONE = "#8d8374"                   # the avenue wall's grey-brown stone (Mapillary 2025)
+RAKED, PEBBLES = 1, 2                       # GROUND styles: raked gravel (karesansui), pebbles (viewer/filmset.js)
+POND, FALL = 1, 2                           # WATER styles: koi pond, falling water
+
+
+def jg_setup(ways):
+    """The garden's outline and the pieces the other passes keep off."""
+    zone = [Polygon(p_).buffer(0) for t, p_, c in ways if c and len(p_) > 3 and t.get("name") == JG_NAME
+            and t.get("leisure") in ("park", "garden")]
+    if not zone:
+        return None
+    zone = max(zone, key=lambda g: g.area)
+    water = unary_union([Polygon(JG_POND_N), Polygon(JG_NECK), Polygon(JG_POND_S), Polygon(JG_FORD),
+                         Polygon(JG_MARSH).buffer(0.4).union(LineString(JG_YATSU).buffer(1.1))])
+    water = water.buffer(0.8, join_style=1).buffer(-1.2, join_style=1).buffer(0.4, join_style=1)
+    water = water.union(Point(_j([(806.5, 744.5)])[0]).buffer(0.95, 12))      # the waterfall's plunge pool
+    water = water.difference(Polygon(JG_ISLAND).buffer(0.3, join_style=1).buffer(-0.3))
+    for x, y, r in JG_ISLETS:
+        water = water.difference(Point(x, y).buffer(r, 12))
+    water = water.intersection(zone)
+    tea = Frame(None, JG_TEA[0], JG_TEA[1]).poly(0.0, JG_TEA[2], 0.0, JG_TEA[3])
+    gs = Frame(None, JG_GATE_S[0], JG_GATE_S[1])
+    gate_s = gs.poly(-JG_GATE_S[2] / 2, JG_GATE_S[2] / 2, -JG_GATE_S[3] / 2, JG_GATE_S[3] / 2)
+    pav = Polygon(JG_PAVILION)
+    built = unary_union([pav.buffer(1.0, join_style=2), tea.buffer(0.9, join_style=2), Polygon(JG_GATE_N).buffer(0.5),
+                         gate_s.buffer(0.5), Point(JG_AZUMAYA).buffer(1.9), Polygon(JG_DRY).buffer(0.35)])
+    rim = water.buffer(0.75, join_style=1).difference(water)
+    beach = Polygon(JG_BEACH).difference(water)
+    return {"zone": zone, "water": water, "rim": rim.union(beach), "beach": beach, "built": built,
+            "hard": unary_union([water.buffer(0.75, join_style=1), beach, built]),
+            "tea": tea, "gate_s": gate_s, "Z": None}
+
+
+def jg_wall_line():
+    """The avenue side of the garden's outline (the wall on Avenue
+    Princesse Grace), west to the outline's south tip."""
+    if JG is None:
+        return None
+    pts = np.asarray(orient(JG["zone"], 1.0).exterior.coords)
+    keep = (pts[:, 0] < JG_X + 787.0) & (pts[:, 1] > JG_Y + 640.0)
+    pp = pts[keep]
+    if len(pp) < 2:
+        return None
+    pp = pp[np.argsort(-pp[:, 1])]                  # north to south
+    return LineString(pp)
+
+
+def jg_ground(mnt):
+    """The garden's terrain: the LiDAR's slab and hills smoothed; the
+    east extension (a building site in 2021) at the slab's level; the ponds
+    dug out under their water, so the banks run down into it."""
+    if JG is None:
+        return mnt
+    out = mnt.copy()
+    x0, y0, x1, y1 = JG_BOX
+    c0, c1 = int((x0 - X0) / RES), int((x1 - X0) / RES)
+    r0, r1 = int((Y1 - y1) / RES), int((Y1 - y0) / RES)
+    rr, cc = np.mgrid[r0:r1, c0:c1]
+    cx, cy = cell_xy(rr, cc)
+    sub = out[r0:r1, c0:c1].copy()
+    inside = contains_xy(JG["zone"].buffer(-0.6), cx, cy)
+    site = (cx > JG_EAST_X) & ~(np.nan_to_num(sub, nan=0.0) > JG_FLOOR - 1.2)
+    base = np.where(np.isfinite(sub) & ~site, sub, JG_FLOOR)
+    base = np.clip(base, JG_FLOOR - 0.35, JG_FLOOR + 2.0)
+    base = ndimage.gaussian_filter(base, 2.0)
+    # Distance to the water's edge, signed (inside < 0).
+    wat = contains_xy(JG["water"], cx, cy)
+    d_out = ndimage.distance_transform_edt(~wat) * RES
+    d_in = ndimage.distance_transform_edt(wat) * RES
+    dist = np.where(wat, -d_in, d_out)
+    bank = JG_WATER + 0.12 + np.clip(dist - 0.3, 0.0, None) * 0.55
+    z = np.where(dist < 0.3, JG_WATER - 0.45, np.minimum(base, bank))
+    z = np.maximum(z, np.where(dist < 0.3, -99.0, JG_WATER + 0.12))
+    # Behind the waterfall's lip the hill comes down to it at its height.
+    fl = LineString([JG_STREAM[-2], JG_FALL[0]])
+    pts_ = shapely.points(cx.ravel(), cy.ravel())
+    dfl = shapely.distance(fl, pts_).reshape(cx.shape)
+    behind = (shapely.line_locate_point(fl, pts_, normalized=True) < 0.98).reshape(cx.shape)
+    z = np.where((dfl < 1.6) & behind & (dist > 0.3), np.maximum(z, JG_FALL_TOP - 0.12 - np.clip(dfl - 0.9, 0, None) * 0.4), z)
+    sub = np.where(inside, z, sub)
+    out[r0:r1, c0:c1] = sub
+    JG["Z"] = (r0, c0, np.where(inside, z, np.nan_to_num(out[r0:r1, c0:c1], nan=JG_FLOOR)).astype(np.float32))
+    return out
+
+
+def jg_z(x, y):
+    """The garden's ground height at L93 points (bilinear on jg_ground's
+    grid, the same the ground mesh is built from)."""
+    r0, c0, Z = JG["Z"]
+    fc = (np.asarray(x, float) - X0) / RES - 0.5 - c0
+    fr = (Y1 - np.asarray(y, float)) / RES - 0.5 - r0
+    return ndimage.map_coordinates(Z, [np.atleast_1d(fr), np.atleast_1d(fc)], order=1, mode="nearest")
+
+
+def _jg_blob(m, x, y, z, rx, ry, rz, col, rnd, kind=LEAF, rough=0.1, nu=9, nv=6, shade=True):
+    """A lumpy ellipsoid centred at (x, y, z): crowns, pine pads, mounds,
+    rocks. Normals point out from the middle; darker underneath."""
+    v, t = unit_sphere(nu, nv)
+    v = v * (1 + rnd.normal(0, rough, (len(v), 1)))
+    pts = v * np.array([rx, ry, rz])
+    P = enu_fast(x + pts[:, 0], y + pts[:, 1], z + pts[:, 2])
+    nrm = v / np.array([rx, ry, rz]) * max(rx, ry, rz)
+    nrm = 0.65 * nrm / np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-6) + 0.35 * v
+    nrm /= np.linalg.norm(nrm, axis=1, keepdims=True)
+    col = np.asarray(col, np.float32)
+    if shade:
+        cols = col[None] * np.clip(0.72 + 0.3 * v[:, 2:3], 0.5, 1.05) * (1 + rnd.normal(0, 0.04, (len(v), 1)))
+    else:
+        cols = np.broadcast_to(col, (len(v), 3))
+    m.add(P, nrm, cols, kind, idx=t)
+
+
+def _jg_limb(m, a, b, r0, r1, col):
+    """A tapered branch between two L93 points (x, y, z)."""
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    ax = b - a
+    L = float(np.linalg.norm(ax))
+    if L < 1e-3:
+        return
+    w = ax / L
+    u = np.cross(w, [0.0, 0.0, 1.0] if abs(w[2]) < 0.95 else [1.0, 0.0, 0.0])
+    u /= np.linalg.norm(u)
+    v = np.cross(w, u)
+    th = np.linspace(0, 2 * math.pi, 6)[:-1]
+    ring = np.outer(np.cos(th), u) + np.outer(np.sin(th), v)
+    bot, top = a + ring * r0, b + ring * r1
+    Q = np.vstack([bot, top])
+    P = enu_fast(Q[:, 0], Q[:, 1], Q[:, 2])
+    tris = []
+    for i in range(5):
+        j = (i + 1) % 5
+        tris += [(i, j, 5 + i), (j, 5 + j, 5 + i)]
+    tris = np.array(tris)
+    m.tri(P[tris[:, 0]], P[tris[:, 1]], P[tris[:, 2]], np.asarray(col, float), WOOD)
+
+
+def jg_pine(m, x, y, z, h, r, rnd, lean_to=None):
+    """A cloud-pruned black pine (niwaki): a twisting trunk leaning out,
+    bare limbs ending in flat, separate pads of needles, one on top."""
+    bark = np.array(hexrgb(rnd.choice(["#4e4035", "#5a4a3c", "#463a31"])))
+    g = np.array(hexrgb(rnd.choice(["#2e4d2b", "#34552f", "#2b4728", "#3a5a33"]))) * (0.92 + 0.12 * rnd.random())
+    ang = rnd.uniform(0, 2 * math.pi) if lean_to is None else lean_to
+    lean = rnd.uniform(0.15, 0.35) * h
+    pts = [np.array([x, y, z])]
+    for k in range(1, 4):
+        f = k / 3
+        wob = rnd.normal(0, 0.12 * h * 0.3, 2)
+        pts.append(np.array([x + math.cos(ang) * lean * f ** 1.4 + wob[0] * (1 - f),
+                             y + math.sin(ang) * lean * f ** 1.4 + wob[1] * (1 - f), z + h * 0.82 * f]))
+    rt = max(0.12, 0.05 * h)
+    for k in range(3):
+        _jg_limb(m, pts[k], pts[k + 1], rt * (1 - 0.25 * k), rt * (1 - 0.25 * (k + 1)) + 0.03, bark)
+    top = pts[-1]
+    _jg_blob(m, top[0], top[1], top[2] + r * 0.12, r * 0.45, r * 0.42, r * 0.17, g * 1.06, rnd, rough=0.12)
+    n = int(np.clip(round(h * 0.9), 4, 9))
+    for i in range(n):
+        f = 0.35 + 0.6 * (i + rnd.random() * 0.5) / n
+        base = pts[0] + (pts[-1] - pts[0]) * f
+        a_ = ang + rnd.uniform(-2.2, 2.2) if i % 2 else ang + math.pi * rnd.uniform(0.6, 1.4)
+        reach = r * rnd.uniform(0.55, 0.95) * (1.15 - 0.4 * f)
+        tip = base + np.array([math.cos(a_) * reach, math.sin(a_) * reach, rnd.uniform(-0.1, 0.35)])
+        _jg_limb(m, base, tip, rt * 0.4, 0.04, bark)
+        pr = r * rnd.uniform(0.3, 0.42) * (1.1 - 0.3 * f)
+        _jg_blob(m, tip[0], tip[1], tip[2] + pr * 0.25, pr, pr * rnd.uniform(0.8, 1.0), pr * 0.36,
+                 g * (0.94 + 0.1 * rnd.random()), rnd, rough=0.14)
+
+
+def jg_maple(m, x, y, z, h, r, rnd, red=None):
+    """A Japanese maple: a low, spreading crown of soft tiers, deep red
+    (Atropurpureum) or fresh green."""
+    red = rnd.random() < 0.45 if red is None else red
+    pal = ["#7d2a26", "#8e3328", "#6f2525", "#9a3d2c"] if red else ["#6f9a3a", "#7aa443", "#66903a"]
+    g = np.array(hexrgb(rnd.choice(pal))) * (0.92 + 0.14 * rnd.random())
+    bark = np.array(hexrgb("#5d5048"))
+    fork = np.array([x + rnd.normal(0, 0.15), y + rnd.normal(0, 0.15), z + h * 0.32])
+    _jg_limb(m, [x, y, z], fork, 0.12, 0.09, bark)
+    for i in range(5):
+        a_ = 2 * math.pi * (i + rnd.random() * 0.5) / 5
+        d = r * rnd.uniform(0.35, 0.6)
+        zc = z + h * rnd.uniform(0.5, 0.78)
+        c_ = np.array([fork[0] + math.cos(a_) * d, fork[1] + math.sin(a_) * d, zc])
+        if i < 3:
+            _jg_limb(m, fork, c_ - [0, 0, 0.2], 0.07, 0.04, bark)
+        rr = r * rnd.uniform(0.45, 0.6)
+        _jg_blob(m, c_[0], c_[1], c_[2], rr, rr, h * 0.2, g * (0.93 + 0.12 * rnd.random()), rnd, rough=0.14)
+    _jg_blob(m, fork[0], fork[1], z + h * 0.82, r * 0.5, r * 0.5, h * 0.18, g * 1.05, rnd, rough=0.14)
+
+
+def jg_bamboo(m, x, y, z, h, rnd, n=12, r=0.9):
+    """A clump of bamboo: thin green culms fanning out, leafy plumes."""
+    culm = np.array(hexrgb("#7f9a45"))
+    leaf = np.array(hexrgb(rnd.choice(["#6e9440", "#78a046", "#68903c"])))
+    for _ in range(n):
+        a_ = rnd.uniform(0, 2 * math.pi)
+        d = r * math.sqrt(rnd.random()) * 0.6
+        hb = h * rnd.uniform(0.7, 1.0)
+        b_ = np.array([x + math.cos(a_) * d, y + math.sin(a_) * d, z])
+        t_ = b_ + np.array([math.cos(a_) * hb * 0.14, math.sin(a_) * hb * 0.14, hb])
+        _jg_limb(m, b_, t_, 0.035, 0.02, culm)
+        for k in range(2):
+            p_ = b_ + (t_ - b_) * (0.7 + 0.25 * k)
+            _jg_blob(m, p_[0], p_[1], p_[2], 0.45, 0.45, 0.6, leaf, rnd, rough=0.2, nu=7, nv=4)
+
+
+def jg_mound(m, x, y, z, w, h, rnd, flowering=False):
+    """A clipped azalea / box mound (karikomi): a smooth, flattened dome."""
+    pal = ["#3f6a32", "#466f36", "#3a6030", "#4f7a3a"]
+    g = np.array(hexrgb(rnd.choice(pal))) * (0.92 + 0.14 * rnd.random())
+    if flowering:
+        g = np.array(hexrgb(rnd.choice(["#c4567a", "#d77aa0", "#b8404f", "#e4e0dc"])))
+    _jg_blob(m, x, y, z + h * 0.35, w / 2, w / 2 * rnd.uniform(0.75, 1.0), h * 0.68, g, rnd, rough=0.04, nu=10, nv=6)
+
+
+def jg_rock(m, x, y, z, r, h, rnd, col=None):
+    """A garden rock: an irregular, flat-bottomed boulder, a bit sunk."""
+    col = np.array(hexrgb(col or rnd.choice(["#8e8a82", "#9a958b", "#7f7b74", "#a39d90", "#86827a"])))
+    v, t = unit_sphere(9, 6)
+    v = v * (1 + rnd.normal(0, 0.09, (len(v), 1)))
+    v[:, 2] = np.maximum(v[:, 2], -0.35)
+    sq = rnd.uniform(0.6, 1.0)
+    pts = v * np.array([r, r * sq, h])
+    ca, sa = math.cos(rnd.uniform(0, math.pi)), math.sin(rnd.uniform(0, math.pi))
+    px, py = pts[:, 0] * ca - pts[:, 1] * sa, pts[:, 0] * sa + pts[:, 1] * ca
+    P = enu_fast(x + px, y + py, z + pts[:, 2] + 0.35 * h * 0.3)
+    nrm = v / np.linalg.norm(v, axis=1, keepdims=True)
+    nrm = np.column_stack([nrm[:, 0] * ca - nrm[:, 1] * sa, nrm[:, 0] * sa + nrm[:, 1] * ca, nrm[:, 2]])
+    cols = col[None] * (0.85 + 0.2 * np.clip(v[:, 2:3], -1, 1)) * (1 + rnd.normal(0, 0.05, (len(v), 1)))
+    m.add(P, nrm, cols, PLAIN, idx=t)
+
+
+def jg_lantern(m, x, y, z, kind, rnd):
+    """A granite lantern (toro): kasuga (tall, on a post), yukimi (snow
+    viewing: wide roof on three legs, by the water), oribe (a squat post)."""
+    F = Frame(m, (x, y), (math.cos(rnd.uniform(0, 1.0)), math.sin(rnd.uniform(0, 1.0))))
+    st = np.array(hexrgb(JG_GRANITE)) * (0.92 + 0.1 * rnd.random())
+    dark = np.array(hexrgb("#2b2a28"))
+    if kind == "kasuga":
+        F.box(-0.32, 0.32, -0.32, 0.32, z, z + 0.22, st)
+        _cyl(m, x, y, z + 0.22, z + 1.1, 0.11, st, 8)
+        F.box(-0.3, 0.3, -0.3, 0.3, z + 1.1, z + 1.24, st)
+        F.box(-0.2, 0.2, -0.2, 0.2, z + 1.24, z + 1.56, st * 0.95)
+        F.box(-0.12, 0.12, -0.205, 0.205, z + 1.3, z + 1.5, dark, top=False)
+        F.box(-0.205, 0.205, -0.12, 0.12, z + 1.3, z + 1.5, dark, top=False)
+        F.cone(0.0, 0.0, z + 1.56, 0.46, 0.26, st, n=6, kind=PLAIN)
+        _jg_blob(m, x, y, z + 1.86, 0.08, 0.08, 0.1, st, rnd, kind=PLAIN, rough=0.0, nu=6, nv=4, shade=False)
+    elif kind == "yukimi":
+        for k in range(3):
+            a_ = 2 * math.pi * k / 3
+            _jg_limb(m, [x + math.cos(a_) * 0.45, y + math.sin(a_) * 0.45, z],
+                     [x + math.cos(a_) * 0.2, y + math.sin(a_) * 0.2, z + 0.42], 0.06, 0.05, st)
+        F.box(-0.26, 0.26, -0.26, 0.26, z + 0.42, z + 0.5, st)
+        F.box(-0.2, 0.2, -0.2, 0.2, z + 0.5, z + 0.78, st * 0.95)
+        F.box(-0.1, 0.1, -0.205, 0.205, z + 0.55, z + 0.74, dark, top=False)
+        F.cone(0.0, 0.0, z + 0.78, 0.68, 0.22, st, n=8, kind=PLAIN)
+        _jg_blob(m, x, y, z + 1.04, 0.09, 0.09, 0.08, st, rnd, kind=PLAIN, rough=0.0, nu=6, nv=4, shade=False)
+    else:
+        F.box(-0.15, 0.15, -0.15, 0.15, z, z + 0.7, st)
+        F.box(-0.22, 0.22, -0.22, 0.22, z + 0.7, z + 0.95, st * 0.95)
+        F.box(-0.1, 0.1, -0.225, 0.225, z + 0.75, z + 0.9, dark, top=False)
+        F.cone(0.0, 0.0, z + 0.95, 0.34, 0.16, st, n=4, kind=PLAIN)
+
+
+def _jg_roof(F, s0, s1, t0, t1, z, pitch, over, col, ridge_col=None, gable=True):
+    """A Japanese hip-and-gable roof (irimoya) on a Frame: the hipped
+    skirt, the small gables near the top (wood), a heavy ridge with raised
+    ends (onigawara)."""
+    F.hip_roof(s0, s1, t0, t1, z, col, overhang=over, pitch=pitch)
+    long_s = (s1 - s0) >= (t1 - t0)
+    half = ((t1 - t0) if long_s else (s1 - s0)) / 2 + over
+    rise = half * math.tan(math.radians(pitch))
+    ztop = z + rise
+    rc = np.asarray(ridge_col if ridge_col is not None else col, float) * 0.8
+    if long_s:
+        tm = (t0 + t1) / 2
+        rs0, rs1 = s0 - over + half, s1 + over - half
+        F.box(rs0 - 0.2, rs1 + 0.2, tm - 0.16, tm + 0.16, ztop - 0.05, ztop + 0.22, rc)
+        for ss in (rs0 - 0.2, rs1 + 0.2):
+            F.box(ss - 0.18, ss + 0.18, tm - 0.22, tm + 0.22, ztop, ztop + 0.45, rc)
+        if gable:
+            # The little gables: triangles of dark wood under the ridge's ends.
+            gh = rise * 0.45
+            for ss, sg in ((rs0 + 0.05, -1), (rs1 - 0.05, 1)):
+                F.tri((ss, tm - gh / math.tan(math.radians(pitch)), ztop - gh), (ss, tm + gh / math.tan(math.radians(pitch)), ztop - gh),
+                      (ss, tm, ztop), np.array(hexrgb(JG_WOOD)) * 1.1, (sg, 0, 0))
+    else:
+        sm = (s0 + s1) / 2
+        rt0, rt1 = t0 - over + half, t1 + over - half
+        F.box(sm - 0.16, sm + 0.16, rt0 - 0.2, rt1 + 0.2, ztop - 0.05, ztop + 0.22, rc)
+        for tt in (rt0 - 0.2, rt1 + 0.2):
+            F.box(sm - 0.22, sm + 0.22, tt - 0.18, tt + 0.18, ztop, ztop + 0.45, rc)
+    return ztop
+
+
+def _jg_posts(F, ss, tt, z0, z1, r, col):
+    for s in ss:
+        for t in tt:
+            x, y = F.xy(s, t)
+            _cyl(F.m, x, y, z0, z1, r, col, 8)
+
+
+def jg_pavilion(m, stats):
+    """The covered terrace on the pond (OSM 156242222, 8 x 14 m): a raised
+    timber floor on posts, open to the water on the west with a low rail,
+    plaster panels in dark frames on the east and the ends (display cases
+    inside), a hip-and-gable roof of grey tiles."""
+    a, b, c, d = [np.array(p) for p in JG_PAVILION]
+    F = Frame(m, a, b - a)
+    L = float(np.linalg.norm(b - a))
+    D = float(np.linalg.norm(d - a))
+    wood, plaster = np.array(hexrgb(JG_WOOD)), np.array(hexrgb(JG_PLASTER))
+    deck = np.array(hexrgb("#8a6e55"))
+    g = float(np.nanmedian(jg_z(*np.array([F.xy(s, t) for s in (1, L / 2, L - 1) for t in (1, D / 2, D - 1)]).T)))
+    zf = max(g, JG_WATER) + 0.45
+    # The floor and the veranda (engawa) out over the water.
+    F.box(-1.0, L + 0.3, -1.0, D, zf - 0.18, zf, deck, bottom=True)
+    F.box(-1.0, L + 0.3, -1.0, D, JG_WATER - 0.3, zf - 0.18, wood * 0.7, top=False)
+    _jg_posts(F, [-0.75, L / 2, L + 0.05], [-0.75], JG_WATER - 0.3, zf - 0.18, 0.12, wood * 0.8)
+    ze = zf + 2.1
+    bay = L / round(L / 2.0)
+    ss = list(np.arange(0.0, L + 0.01, bay))
+    _jg_posts(F, ss, [0.15, D - 0.15], zf, ze, 0.13, wood)
+    _jg_posts(F, [0.15, L - 0.15], [D / 2], zf, ze, 0.13, wood)
+    # Beams under the eaves.
+    F.box(-0.1, L + 0.1, 0.0, 0.3, ze - 0.3, ze, wood)
+    F.box(-0.1, L + 0.1, D - 0.3, D, ze - 0.3, ze, wood)
+    F.box(0.0, 0.3, 0.0, D, ze - 0.3, ze, wood)
+    F.box(L - 0.3, L, 0.0, D, ze - 0.3, ze, wood)
+    # The west side: open, a low rail between the posts.
+    F.box(-0.95, L + 0.25, -0.98, -0.88, zf + 0.5, zf + 0.6, wood)
+    for s in np.arange(-0.9, L + 0.3, 1.3):
+        F.box(s - 0.05, s + 0.05, -0.98, -0.88, zf, zf + 0.6, wood)
+    # The east side and the ends: plaster panels over a wood dado, framed.
+    for face, cc, a0, a1 in (("+t", D - 0.2, 0.2, L - 0.2), ("-s", 0.2, 0.3, D - 0.3), ("+s", L - 0.2, 0.3, D - 0.3)):
+        F.face_quad(face, cc, a0, a1, zf, zf + 0.9, wood * 1.15)
+        F.face_quad(face, cc, a0, a1, zf + 0.9, ze - 0.3, plaster)
+        sg = 1.0 if face[0] == "+" else -1.0
+        for k in np.arange(a0, a1 + 0.01, (a1 - a0) / max(1, round((a1 - a0) / 1.0))):
+            F.slab(face, cc, k - 0.04, k + 0.04, zf + 0.9, ze - 0.3, 0.05, wood)
+        F.slab(face, cc, a0, a1, zf + 0.86, zf + 0.94, 0.06, wood)
+        F.slab(face, cc, a0, a1, zf + 2.0, zf + 2.06, 0.05, wood)
+    # Steps up from the path on the east.
+    for k in range(3):
+        F.box(L / 2 - 1.0, L / 2 + 1.0, D + 0.3 * k, D + 0.3 * (k + 1), g, zf - 0.15 * k, np.array(hexrgb(JG_GRANITE)))
+    top = _jg_roof(F, 0.0, L, 0.0, D, ze, 20, 0.9, np.array(hexrgb(JG_TILE)))
+    stats["jg_pavilion_ridge"] = round(top + 0.22, 2)
+    return Polygon([F.xy(-1.0, -1.0), F.xy(L + 0.3, -1.0), F.xy(L + 0.3, D), F.xy(-1.0, D)])
+
+
+def jg_teahouse(m, stats):
+    """The Maison de thé (the "Jardin de Grâce" board under its eaves):
+    white plaster walls in a dark timber frame on a stone plinth, a low
+    crawl-in door, a veranda on the dry garden's side, a grey tiled roof."""
+    O, u, L, D = JG_TEA
+    F = Frame(m, O, u)
+    wood, plaster = np.array(hexrgb(JG_WOOD)), np.array(hexrgb(JG_PLASTER))
+    g = float(np.nanmin(jg_z(*np.array([F.xy(s, t) for s in (0, L / 2, L) for t in (0, D)]).T)))
+    zf = g + 0.45
+    F.box(0.0, L, 0.0, D, g - 0.2, zf, np.array(hexrgb("#8d877c")))
+    F.box(0.0, L, -1.0, 0.0, g - 0.2, zf - 0.08, np.array(hexrgb("#7a5f4a")))      # veranda, west side
+    ze = zf + 2.35
+    F.box(0.15, L - 0.15, 0.15, D - 0.15, zf, ze, plaster, top=False)
+    _jg_posts(F, [0.15, L / 2, L - 0.15], [0.15, D - 0.15], zf, ze, 0.1, wood)
+    _jg_posts(F, [0.15, L - 0.15], [-0.9], zf - 0.08, ze, 0.08, wood)
+    for face, cc, a0, a1 in (("-t", 0.15, 0.15, L - 0.15), ("+t", D - 0.15, 0.15, L - 0.15),
+                             ("-s", 0.15, 0.15, D - 0.15), ("+s", L - 0.15, 0.15, D - 0.15)):
+        F.slab(face, cc, a0, a1, zf, zf + 0.45, 0.04, wood * 1.2)
+        F.slab(face, cc, a0, a1, zf + 1.85, zf + 1.92, 0.05, wood)
+        F.slab(face, cc, a0, a1, ze - 0.22, ze, 0.06, wood)
+    # Sliding paper screens (shoji) on the veranda side, a crawl-in door.
+    F.face_quad("-t", 0.15, 1.2, L - 1.2, zf + 0.45, zf + 1.85, np.array(hexrgb("#f4efe2")), out=0.05)
+    for k in np.arange(1.2, L - 1.15, 0.45):
+        F.slab("-t", 0.15, k - 0.02, k + 0.02, zf + 0.45, zf + 1.85, 0.07, wood)
+    F.face_quad("-s", 0.15, D / 2 - 0.35, D / 2 + 0.35, zf + 0.1, zf + 0.8, np.array(hexrgb("#3b2f26")), out=0.04)
+    # The name board under the eaves, over the veranda.
+    F.slab("-t", -0.9, L / 2 - 0.9, L / 2 + 0.9, ze - 0.05, ze + 0.3, 0.05, np.array(hexrgb("#6b5139")))
+    _jg_roof(F, -1.0, L, 0.0, D, ze, 26, 0.7, np.array(hexrgb(JG_TILE)))
+    stats["jg_teahouse"] = 1
+    return F.poly(-1.0, L, -1.0, D)
+
+
+def jg_azumaya(m, rnd):
+    """A small open rest shelter on the hill: four posts, a bench, a
+    pyramid roof."""
+    x, y = JG_AZUMAYA
+    F = Frame(m, (x, y), (1.0, 0.2))
+    z = float(jg_z(x, y)[0])
+    wood = np.array(hexrgb(JG_WOOD))
+    F.box(-1.4, 1.4, -1.4, 1.4, z - 0.2, z + 0.12, np.array(hexrgb(JG_GRANITE)))
+    _jg_posts(F, [-1.1, 1.1], [-1.1, 1.1], z + 0.12, z + 2.3, 0.08, wood)
+    F.box(-1.0, 1.0, 0.8, 1.05, z + 0.12, z + 0.55, wood * 1.2)
+    F.box(-1.2, 1.2, -1.2, 1.2, z + 2.2, z + 2.32, wood)
+    F.cone(0.0, 0.0, z + 2.32, 2.25, 1.0, np.array(hexrgb(JG_TILE)), n=4)
+    _jg_blob(m, x, y, z + 3.38, 0.12, 0.12, 0.12, np.array(hexrgb(JG_TILE)) * 0.8, rnd, kind=PLAIN, rough=0.0, nu=6, nv=4)
+
+
+def jg_stairhouse(m, poly, mntR, stats):
+    """The stair and lift house of the Parking Viaduc on the garden's east
+    edge (BD TOPO 2476006731): dressed like the garden's pavilions, white
+    plaster in a dark frame under a hipped roof of grey tiles."""
+    poly = orient(poly.minimum_rotated_rectangle, 1.0)
+    pts = np.asarray(poly.exterior.coords)[:4]
+    e = [np.linalg.norm(pts[(i + 1) % 4] - pts[i]) for i in range(4)]
+    i0 = int(np.argmax(e))
+    a, b = pts[i0], pts[(i0 + 1) % 4]
+    c = pts[(i0 + 2) % 4]
+    F = Frame(m, a, b - a)
+    L = float(np.linalg.norm(b - a))
+    D = float(np.linalg.norm(c - b))
+    if (F.v * (c - b)).sum() < 0:
+        F = Frame(m, b, a - b)
+    zs = mntR.sample(*np.array([F.xy(s, t) for s in (0, L / 2, L) for t in (0, D / 2, D)]).T)
+    zb = float(np.nanmin(zs)) if np.isfinite(zs).any() else JG_FLOOR - 2.0
+    zb = min(zb, JG_FLOOR - 0.3)
+    ze = JG_FLOOR + 2.9
+    wood, plaster = np.array(hexrgb(JG_WOOD)), np.array(hexrgb(JG_PLASTER))
+    F.box(0.0, L, 0.0, D, zb, JG_FLOOR + 0.5, np.array(hexrgb(JG_WALL_STONE)), top=False, style=RUBBLE, uvm=1.0)
+    F.box(0.0, L, 0.0, D, JG_FLOOR + 0.5, ze, plaster, top=False)
+    for s in np.linspace(0.1, L - 0.1, max(2, int(L / 2.2) + 1)):
+        for t in (0.0, D):
+            x, y = F.xy(s, t)
+            _cyl(m, x, y, JG_FLOOR + 0.5, ze, 0.12, wood, 8)
+    for face, cc, a0, a1 in (("-t", 0.0, 0.0, L), ("+t", D, 0.0, L), ("-s", 0.0, 0.0, D), ("+s", L, 0.0, D)):
+        F.slab(face, cc, a0, a1, JG_FLOOR + 0.5, JG_FLOOR + 0.62, 0.06, wood)
+        F.slab(face, cc, a0, a1, ze - 0.3, ze, 0.08, wood)
+    # A dark glazed door to the lifts on the garden side.
+    F.face_quad("-t", 0.0, L / 2 - 1.0, L / 2 + 1.0, JG_FLOOR, JG_FLOOR + 2.3, np.array(hexrgb("#2e2a26")), out=0.05)
+    _jg_roof(F, 0.0, L, 0.0, D, ze, 24, 0.8, np.array(hexrgb(JG_TILE)), gable=False)
+    stats["jg_stairhouse"] = 1
+    return poly
+
+
+def jg_gate(m, F, w, d, z, rnd, doors=True):
+    """A roofed gate (munamon): two big posts and two back posts, tie
+    beams, doors swung open, a gabled roof of grey tiles with raised ends.
+    F: s across the opening (-w/2..w/2), t through it (-d/2..d/2)."""
+    wood = np.array(hexrgb(JG_WOOD))
+    for s in (-w / 2 + 0.35, w / 2 - 0.35):
+        for t in (-d / 2 + 0.3, d / 2 - 0.3):
+            x, y = F.xy(s, t)
+            _cyl(m, x, y, z, z + 3.0, 0.16 if abs(t) < d / 2 else 0.12, wood, 10)
+        F.box(s - 0.12, s + 0.12, -d / 2 + 0.3, d / 2 - 0.3, z + 2.65, z + 2.85, wood)
+        F.box(s - 0.1, s + 0.1, -d / 2 + 0.3, d / 2 - 0.3, z + 0.0, z + 0.12, np.array(hexrgb(JG_GRANITE)))
+    F.box(-w / 2 + 0.1, w / 2 - 0.1, -0.15, 0.15, z + 2.6, z + 2.95, wood)
+    F.box(-w / 2 + 0.1, w / 2 - 0.1, -d / 2 + 0.2, -d / 2 + 0.4, z + 2.85, z + 3.05, wood)
+    F.box(-w / 2 + 0.1, w / 2 - 0.1, d / 2 - 0.4, d / 2 - 0.2, z + 2.85, z + 3.05, wood)
+    if doors:
+        for sg in (-1, 1):
+            s0 = sg * (w / 2 - 0.5)
+            F.box(min(s0, s0 - sg * 0.08), max(s0, s0 - sg * 0.08), 0.15, 0.15 + (w / 2 - 0.55), z + 0.05, z + 2.45,
+                  wood * 1.25)
+    F.gable_roof(-w / 2 - 0.2, w / 2 + 0.2, -d / 2, d / 2, z + 3.05, 1.15, np.array(hexrgb(JG_TILE)),
+                 wall=wood, along="s", over=0.6)
+    rc = np.array(hexrgb(JG_TILE)) * 0.8
+    F.box(-w / 2 - 0.8, w / 2 + 0.8, -0.15, 0.15, z + 4.1, z + 4.38, rc)
+    for s in (-w / 2 - 0.75, w / 2 + 0.75):
+        F.box(s - 0.2, s + 0.2, -0.24, 0.24, z + 4.1, z + 4.6, rc)
+
+
+def jg_avenue_wall(m, gz_fn, stats):
+    """The wall along Avenue Princesse Grace (Mapillary 2025): grey-brown
+    coursed stone from the pavement, a white plaster band, a coping of dark
+    tiles; the garden behind it a metre and a half above the street."""
+    ln = jg_wall_line()
+    if ln is None:
+        return 0.0
+    pts = np.asarray(ln.coords)
+    n = 0.0
+    stone, plaster, tile = (np.array(hexrgb(h)) for h in (JG_WALL_STONE, JG_PLASTER, JG_TILE))
+    for a, b in zip(pts[:-1], pts[1:]):
+        L = float(np.linalg.norm(b - a))
+        if L < 0.5:
+            continue
+        F = Frame(m, a, b - a)
+        k = max(1, int(L / 3.0))
+        for i in range(k):
+            s0, s1 = L * i / k, L * (i + 1) / k
+            sm = (s0 + s1) / 2
+            # F.v points to the street (west): t > 0 outside, t < 0 the garden.
+            zo = float(np.nanmin(gz_fn(*np.array([F.xy(s, 1.2) for s in (s0, sm, s1)]).T)))
+            zi = float(np.nanmax(jg_z(*np.array([F.xy(s, -1.0) for s in (s0, sm, s1)]).T)))
+            zt = max(zi + 1.25, zo + 2.6)
+            uvm = 1.0
+            F.box(s0, s1, -0.55, 0.0, zo - 0.3, zt - 0.95, stone, top=False, sides="T", style=RUBBLE, uvm=uvm)
+            F.box(s0, s1, -0.55, 0.0, zi - 0.3, zt - 0.95, stone * 0.9, top=False, sides="t")
+            F.box(s0, s1, -0.55, 0.0, zt - 0.95, zt - 0.2, plaster, top=False, sides="tT")
+            F.box(s0, s1, -0.6, 0.05, zt - 0.95, zt - 0.88, stone * 1.05, top=False, sides="tT")
+            F.gable_roof(s0, s1, -0.55, 0.0, zt - 0.2, 0.28, tile, along="s", over=0.25)
+        n += L
+    stats["jg_wall_m"] = round(n, 1)
+    return n
+
+
+def _jg_slab(gm, poly, zfn, style, col, lift=0.06, area=0.25, uv2fn=None):
+    """A ground slab over the garden's ground (zfn gives its height)."""
+    n_ = 0.0
+    for q in _safe_pieces(poly):
+        tr = triangulate(orient(q, 1.0), area=area)
+        if tr is None:
+            continue
+        v, tri = tr
+        z = zfn(v[:, 0], v[:, 1])
+        P = enu_fast(v[:, 0], v[:, 1], z + lift)
+        uv = np.column_stack([(v[:, 0] - X0) / (X1 - X0), (Y1 - v[:, 1]) / (Y1 - Y0)])
+        uv2 = uv2fn(v[:, 0], v[:, 1]) if uv2fn is not None else None
+        gm.add(P, [0.0, 0.0, 1.0], np.asarray(col, float), GROUND, uv=uv, idx=tri, style=style, uv2=uv2)
+        n_ += q.area
+    return n_
+
+
+def jg_water(m, stats):
+    """The ponds' surface: the viewer's koi pond (dark green water, lily
+    pads, koi gliding about)."""
+    n_ = 0.0
+    for q in to_polys(JG["water"]):
+        tr = triangulate(orient(q, 1.0), area=2.0)
+        if tr is None:
+            continue
+        v, tri = tr
+        P = enu_fast(v[:, 0], v[:, 1], np.full(len(v), JG_WATER))
+        uv = np.column_stack([v[:, 0] - JG_X - 800.0, v[:, 1] - JG_Y - 700.0])
+        m.add(P, [0.0, 0.0, 1.0], hexrgb("#2f5246"), WATER, uv=uv, idx=tri, style=POND)
+        n_ += q.area
+    stats["jg_water_m2"] = round(n_)
+    return n_
+
+
+def jg_waterfall(m, gm, rnd, stats):
+    """The waterfall off the west hill: a rocky stream comes down the hill
+    to a lip of flat rock and drops straight into the pond's north-west
+    arm between two piles of standing rocks."""
+    (lx, ly), (fx, fy) = JG_FALL
+    ztop = JG_FALL_TOP
+    # The stream: a narrow channel of water stepping down the hill.
+    st = np.asarray(LineString(JG_STREAM).coords)
+    zs = np.maximum(jg_z(st[:, 0], st[:, 1]) - 0.1, ztop)
+    zs = np.maximum.accumulate(zs[::-1])[::-1]               # never uphill
+    ch = LineString(JG_STREAM).buffer(0.5, cap_style=2)
+    sp = LineString(JG_STREAM)
+    cum = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(st, axis=0), axis=1))]
+
+    def zfn(x, y):
+        d = np.array([sp.project(Point(a_, b_)) for a_, b_ in zip(x, y)])
+        return np.interp(d, cum, zs)
+    tr = triangulate(orient(ch, 1.0), area=0.15)
+    if tr is not None:
+        v, tri = tr
+        P = enu_fast(v[:, 0], v[:, 1], zfn(v[:, 0], v[:, 1]) + 0.02)
+        m.add(P, [0.0, 0.0, 1.0], hexrgb("#355a4c"), WATER, uv=v - [JG_X + 800.0, JG_Y + 700.0], idx=tri, style=POND)
+    _jg_slab(gm, ch.buffer(0.4, cap_style=2).difference(ch), lambda x, y: np.maximum(jg_z(x, y), zfn(x, y)), PEBBLES,
+             hexrgb("#a49d90"), lift=0.04)
+    for k in range(len(st) - 1):
+        d_ = st[k + 1] - st[k]
+        nrm = np.array([-d_[1], d_[0]]) / max(np.linalg.norm(d_), 1e-6)
+        for sg in (-1, 1):
+            for f_ in (0.0, 0.5):
+                p_ = st[k] + d_ * f_ + nrm * sg * rnd.uniform(0.65, 0.9)
+                jg_rock(m, p_[0], p_[1], zs[k] - 0.15, rnd.uniform(0.3, 0.5), rnd.uniform(0.25, 0.45), rnd)
+    # The fall: over the lip, then straight down to the pond.
+    d_ = np.array([fx - lx, fy - ly])
+    L = float(np.linalg.norm(d_))
+    F = Frame(m, (lx, ly), d_)
+    W = 1.0
+    white = np.array(hexrgb("#e8f0ee"))
+    prof = [(-0.35, ztop), (0.2, ztop - 0.04)] + [(0.25 + 0.1 * k / 4 + 0.25 * (k / 4) ** 2, ztop - 0.04 - (ztop - 0.04 - JG_WATER) * k / 4)
+                                                   for k in range(1, 5)]
+    vv = 0.0
+    for (s0, z0), (s1, z1) in zip(prof[:-1], prof[1:]):
+        v1 = vv + math.hypot(s1 - s0, z1 - z0) / 1.5
+        P = [F.E(s0, -W / 2, z0), F.E(s0, W / 2, z0), F.E(s1, W / 2, z1), F.E(s1, -W / 2, z1)]
+        uv = [np.array([[0.0, vv]]), np.array([[1.0, vv]]), np.array([[1.0, v1]]), np.array([[0.0, v1]])]
+        nz = (s1 - s0)
+        _quad_uv(m, *P, white, F.want((s0 + s1) / 2, 0, (z0 + z1) / 2, z0 - z1, 0, nz), uv, kind=WATER, style=FALL)
+        vv = v1
+    grey = np.array(hexrgb("#8a857c"))
+    F.box(-0.7, 0.25, -0.7, 0.7, ztop - 0.55, ztop - 0.06, grey)                 # the lip
+    for s, t, z, r, h in ((-0.2, -1.05, JG_WATER - 0.2, 0.7, 1.15), (-0.1, 1.1, JG_WATER - 0.2, 0.75, 1.05),
+                          (-0.3, -1.0, ztop - 0.35, 0.55, 0.6), (-0.4, 1.0, ztop - 0.4, 0.5, 0.7),
+                          (-1.1, -0.2, ztop - 0.6, 0.8, 0.8), (-1.0, 0.9, ztop - 0.5, 0.55, 0.7),
+                          (-1.2, -1.3, ztop - 0.7, 0.6, 0.9), (0.7, -1.0, JG_WATER - 0.2, 0.45, 0.6),
+                          (0.75, 1.05, JG_WATER - 0.2, 0.4, 0.5)):
+        x, y = F.xy(s, t)
+        jg_rock(m, x, y, z, r, h, rnd)
+    # Foam where it lands.
+    fx_, fy_ = F.xy(prof[-1][0] + 0.25, 0.0)
+    ring = Point(fx_, fy_).buffer(0.95, 12)
+    tr = triangulate(orient(ring, 1.0), area=0.08)
+    if tr is not None:
+        v, tri = tr
+        P = enu_fast(v[:, 0], v[:, 1], np.full(len(v), JG_WATER + 0.02))
+        uv = np.column_stack([np.hypot(v[:, 0] - fx_, v[:, 1] - fy_), np.full(len(v), -1.0)])
+        m.add(P, [0.0, 0.0, 1.0], hexrgb("#dfe8e6"), WATER, uv=uv, idx=tri, style=FALL)
+    stats["jg_fall_m"] = round(ztop - JG_WATER, 2)
+
+
+def jg_bridges(m, rnd, stats):
+    """The red arched bridge to the island, the granite slab bridge over
+    the neck, the stepping stones, the zigzag plank bridge in the marsh."""
+    # Red arched bridge (taiko-bashi): a curved deck of planks on two
+    # lacquered beams, railings with posts and round-capped newels.
+    (ax, ay), (bx, by) = JG_RED_BRIDGE
+    F = Frame(m, (ax, ay), (bx - ax, by - ay))
+    L = float(math.hypot(bx - ax, by - ay))
+    W = 1.4
+    za = max(float(jg_z(ax, ay)[0]), JG_WATER + 0.15)
+    zb = max(float(jg_z(bx, by)[0]), JG_WATER + 0.15)
+    rise = 0.75
+    red = np.array(hexrgb(JG_LACQUER))
+    plank = np.array(hexrgb("#7b6650"))
+    n = 12
+    zdeck = lambda s: za + (zb - za) * s / L + rise * math.sin(math.pi * s / L)
+    for i in range(n):
+        s0, s1 = L * i / n, L * (i + 1) / n
+        z0, z1 = zdeck(s0), zdeck(s1)
+        F.quad((s0, -W / 2, z0), (s1, -W / 2, z1), (s1, W / 2, z1), (s0, W / 2, z0), plank, (0, 0, 1))
+        for sg in (-1, 1):
+            t0 = sg * W / 2
+            # The side beams (lacquer), and the rail on posts.
+            F.quad((s0, t0, z0 - 0.28), (s1, t0, z1 - 0.28), (s1, t0, z1 + 0.02), (s0, t0, z0 + 0.02), red, (0, sg, 0))
+            # Top rail and mid rail, following the arch.
+            for zr, hr, wr in ((0.78, 0.09, 0.06), (0.4, 0.06, 0.045)):
+                for tt, sgn in ((t0 - wr, -1), (t0 + wr, 1)):
+                    F.quad((s0, tt, z0 + zr), (s1, tt, z1 + zr), (s1, tt, z1 + zr + hr), (s0, tt, z0 + zr + hr), red,
+                           (0, sgn, 0))
+                F.quad((s0, t0 - wr, z0 + zr + hr), (s1, t0 - wr, z1 + zr + hr), (s1, t0 + wr, z1 + zr + hr),
+                       (s0, t0 + wr, z0 + zr + hr), red * 1.05, (0, 0, 1))
+            if i % 3 == 0 or i == n - 1:
+                ss = s0 if i % 3 == 0 else s1
+                x, y = F.xy(ss, t0)
+                _cyl(m, x, y, zdeck(ss) - 0.05, zdeck(ss) + (1.02 if i in (0, n - 1) else 0.9), 0.06, red, 8)
+                if i in (0, n - 1):
+                    _jg_blob(m, x, y, zdeck(ss) + 1.08, 0.08, 0.08, 0.1, np.array(hexrgb("#b9a05a")), rnd, kind=PLAIN,
+                             rough=0.0, nu=6, nv=4)
+        F.quad((s0, -W / 2, z0 - 0.28), (s1, -W / 2, z1 - 0.28), (s1, W / 2, z1 - 0.28), (s0, W / 2, z0 - 0.28),
+               red * 0.6, (0, 0, -1))
+    # Granite slab bridge: two long slabs, staggered.
+    (ax, ay), (bx, by) = JG_SLAB_BRIDGE
+    F = Frame(m, (ax, ay), (bx - ax, by - ay))
+    L = float(math.hypot(bx - ax, by - ay))
+    gr = np.array(hexrgb("#b9b5ab"))
+    zt = JG_WATER + 0.42
+    F.box(-0.5, L * 0.55, -0.55, 0.45, JG_WATER - 0.3, zt, gr)
+    F.box(L * 0.45, L + 0.5, -0.4, 0.6, JG_WATER - 0.3, zt - 0.04, gr * 0.96)
+    for s in (-0.7, L + 0.7):
+        for t in (-0.9, 0.9):
+            x, y = F.xy(s, t)
+            jg_rock(m, x, y, JG_WATER - 0.1, 0.45, 0.45, rnd)
+    # Stepping stones (sawatari) across the ford.
+    (ax, ay), (bx, by) = JG_FORD_LINE
+    L = float(math.hypot(bx - ax, by - ay))
+    k = int(L / 0.75)
+    for i in range(k + 1):
+        f = i / k
+        x = ax + (bx - ax) * f + rnd.normal(0, 0.08)
+        y = ay + (by - ay) * f + (0.18 if i % 2 else -0.18)
+        _jg_blob(m, x, y, JG_WATER + 0.05, 0.3, 0.27, 0.13, np.array(hexrgb(rnd.choice(["#9c978c", "#8e8a80", "#a8a397"]))),
+                 rnd, kind=PLAIN, rough=0.05, nu=8, nv=4)
+    # Zigzag plank bridge (yatsuhashi) over the irises.
+    zp = JG_WATER + 0.3
+    wood = np.array(hexrgb("#6d5a48"))
+    pts = np.asarray(JG_YATSU)
+    for a, b in zip(pts[:-1], pts[1:]):
+        F = Frame(m, a, b - a)
+        L = float(np.linalg.norm(b - a))
+        F.box(-0.05, L + 0.05, -0.38, 0.38, zp - 0.1, zp, wood * (0.95 + 0.1 * rnd.random()))
+        for s in np.linspace(0.3, L - 0.3, max(2, int(L / 1.4) + 1)):
+            for t in (-0.3, 0.3):
+                x, y = F.xy(s, t)
+                _cyl(m, x, y, JG_WATER - 0.3, zp - 0.1, 0.06, wood * 0.7, 6)
+    stats["jg_bridges"] = 4
+
+
+def jg_banks(gm, m, rnd, stats):
+    """Round the water: a band of pebbles (the "beach"), rocks set along
+    the banks and a few out in the water, the pebble islets."""
+    zfn = lambda x, y: np.maximum(jg_z(x, y), JG_WATER + 0.02)
+    a_ = _jg_slab(gm, JG["rim"], zfn, PEBBLES, hexrgb("#b3ab9c"), lift=0.04, area=0.2)
+    edge = JG["water"].boundary
+    L = edge.length
+    s = 0.0
+    nr = 0
+    noshow = unary_union([LineString([JG_RED_BRIDGE[0], JG_RED_BRIDGE[1]]).buffer(1.4),
+                          LineString([JG_SLAB_BRIDGE[0], JG_SLAB_BRIDGE[1]]).buffer(1.4),
+                          LineString([JG_FORD_LINE[0], JG_FORD_LINE[1]]).buffer(1.0),
+                          LineString(JG_YATSU).buffer(1.2), Polygon(JG_PAVILION).buffer(1.2),
+                          Polygon(JG_BEACH).buffer(0.3), Point(JG_FALL[0]).buffer(2.6)])
+    while s < L:
+        p = edge.interpolate(s)
+        if not noshow.contains(p):
+            r = rnd.uniform(0.25, 0.65)
+            q = edge.interpolate(s + 0.01)
+            nrm = np.array([q.y - p.y, -(q.x - p.x)])
+            nrm /= max(np.linalg.norm(nrm), 1e-6)
+            o = rnd.uniform(-0.2, 0.35)
+            x, y = p.x + nrm[0] * o, p.y + nrm[1] * o
+            if not JG["water"].contains(Point(x + nrm[0] * 0.8, y + nrm[1] * 0.8)):
+                x, y = p.x - nrm[0] * o, p.y - nrm[1] * o
+            jg_rock(m, x, y, JG_WATER - 0.12, r, r * rnd.uniform(0.6, 1.0), rnd)
+            nr += 1
+        s += rnd.uniform(0.9, 2.4)
+    # Rocks out in the water (white ones on the 20 cm photo, north pond).
+    for x, y in _j([(809.6, 743.0), (811.8, 744.8), (813.4, 742.2), (810.4, 727.0), (817.0, 726.0), (812.2, 709.6)]):
+        jg_rock(m, x, y, JG_WATER - 0.3, rnd.uniform(0.35, 0.6), rnd.uniform(0.45, 0.7), rnd)
+        nr += 1
+    # The islets of pebbles, each with a rock or a small pine.
+    for x, y, r in JG_ISLETS:
+        g = Point(x, y).buffer(r, 12)
+        _jg_slab(gm, g, lambda X, Y: np.full(len(X), JG_WATER + 0.12), PEBBLES, hexrgb("#bdb5a5"), lift=0.0, area=0.1)
+        jg_rock(m, x + 0.1, y, JG_WATER, r * 0.5, r * 0.6, rnd)
+    stats["jg_bank_rocks"] = nr
+    stats["jg_pebbles_m2"] = round(a_)
+
+
+def jg_dry_garden(gm, m, rnd, stats):
+    """The dry landscape (karesansui) by the tea house: raked Cap Corse
+    gravel rippling round rock islands in collars of moss, framed by a
+    kerb of dark stones."""
+    g = Polygon(JG_DRY).buffer(-0.3, join_style=1).buffer(0.3, join_style=1)
+    rocks = [(x, y, r + 0.35) for x, y, r, h in JG_DRY_ROCKS]
+    isl = unary_union([Point(x, y).buffer(r, 16) for x, y, r in rocks])
+    zf = float(np.nanmedian(jg_z(*np.asarray(g.exterior.coords).T)))
+    flat = lambda x, y: np.full(len(x), zf)
+
+    def rake(x, y):
+        d = np.min([np.hypot(x - rx, y - ry) - rr for rx, ry, rr in rocks], axis=0)
+        # Rings round the islands, straight lines (along the long side)
+        # further out.
+        u = np.where(d < 1.1, d, 1.1 + np.abs(((y - JG_Y) % 0.09) * 0) + (x - JG_X - 787.0))
+        return np.column_stack([u, np.where(d < 1.1, 1.0, 0.0)])
+    a_ = _jg_slab(gm, g.difference(isl), flat, RAKED, hexrgb("#d9d6cc"), lift=0.1, area=0.04, uv2fn=rake)
+    _jg_slab(gm, isl, flat, PARK_LAWN, hexrgb("#55753a"), lift=0.12, area=0.1)
+    for x, y, r, h in JG_DRY_ROCKS:
+        jg_rock(m, x, y, zf + 0.1, r, h, rnd, col=rnd.choice(["#7b776f", "#837e74", "#6f6b64"]))
+    # The kerb: a line of long dark stones round the gravel.
+    ring = np.asarray(g.exterior.coords)
+    F_ = None
+    for a, b in zip(ring[:-1], ring[1:]):
+        L = float(np.linalg.norm(b - a))
+        if L < 0.2:
+            continue
+        F_ = Frame(m, a, b - a)
+        F_.box(0.0, L, -0.08, 0.14, zf - 0.05, zf + 0.2, np.array(hexrgb("#5f5c57")))
+    stats["jg_dry_garden_m2"] = round(a_)
+
+
+def jg_trees(m, mns, mnt, rnd, stats):
+    """The garden's trees on the LiDAR's crowns (2021): cloud-pruned pines,
+    maples, a few olives and broadleaves for the tallest; pines leaning
+    over the water; olives on the east lawn (planted after the LiDAR)."""
+    chm = np.nan_to_num(mns - mnt, nan=0.0)
+    x0, y0, x1, y1 = JG_BOX
+    c0, c1 = int((x0 - X0) / RES), int((x1 - X0) / RES)
+    r0, r1 = int((Y1 - y1) / RES), int((Y1 - y0) / RES)
+    sub = ndimage.gaussian_filter(chm[r0:r1, c0:c1], 1.0)
+    pk = (sub == ndimage.maximum_filter(sub, size=7)) & (sub > 2.2)
+    rr, cc = np.nonzero(pk)
+    order = np.argsort(-sub[rr, cc])
+    zone = JG["zone"].buffer(-0.8)
+    keep_off = unary_union([JG["water"].buffer(0.2), JG["built"], Polygon(JG_PAVILION).buffer(1.5)])
+    placed = []
+    kinds = {"pine": 0, "maple": 0, "olive": 0, "broad": 0}
+    for k in order:
+        r, c = rr[k] + r0, cc[k] + c0
+        x, y = cell_xy(r, c)
+        if x > JG_EAST_X or not zone.contains(Point(x, y)) or keep_off.contains(Point(x, y)):
+            continue
+        if any(math.hypot(x - px, y - py) < 3.0 for px, py in placed):
+            continue
+        h = float(np.clip(sub[rr[k], cc[k]], 2.5, 11.0))
+        z = float(jg_z(x, y)[0])
+        near_w = JG["water"].distance(Point(x, y))
+        roll = rnd.random()
+        if h > 8.5:
+            add_tree(m, x, y, z, h, rnd.uniform(2.6, 3.4), "broadleaf" if roll < 0.6 else "olive", rnd)
+            kinds["broad"] += 1
+        elif near_w < 3.5 or roll < 0.45:
+            ang = None
+            if near_w < 3.5:
+                q = shapely.ops.nearest_points(JG["water"], Point(x, y))[0]
+                ang = math.atan2(q.y - y, q.x - x)
+            jg_pine(m, x, y, z, h, min(3.2, 0.42 * h + 0.6), rnd, lean_to=ang)
+            kinds["pine"] += 1
+        elif roll < 0.78:
+            jg_maple(m, x, y, z, min(h, 6.0), min(2.8, 0.4 * h + 0.6), rnd)
+            kinds["maple"] += 1
+        else:
+            add_tree(m, x, y, z, h, min(2.8, 0.35 * h + 0.7), "olive", rnd)
+            kinds["olive"] += 1
+        placed.append((x, y))
+    # The island's pine, leaning over the red bridge.
+    ix, iy = Polygon(JG_ISLAND).centroid.coords[0]
+    jg_pine(m, ix + 0.2, iy + 1.5, JG_WATER + 0.2, 4.2, 2.4, rnd, lean_to=math.pi)
+    jg_maple(m, ix, iy - 2.5, JG_WATER + 0.2, 3.2, 1.6, rnd, red=True)
+    # Olives on the 2024 lawn east of the old garden (none in the 2021
+    # LiDAR): in loose rows, off the paths.
+    east = JG["zone"].buffer(-2.0).intersection(box(JG_EAST_X + 2.0, JG_BOX[1], JG_BOX[2], JG_BOX[3]))
+    if not east.is_empty:
+        bx0, by0, bx1, by1 = east.bounds
+        for yy in np.arange(by0 + 2.0, by1, 5.5):
+            for xx in np.arange(bx0 + 2.0 + (2.7 if int(yy) % 2 else 0.0), bx1, 6.0):
+                x, y = xx + rnd.normal(0, 0.8), yy + rnd.normal(0, 0.8)
+                if not east.contains(Point(x, y)) or any(math.hypot(x - px, y - py) < 3.5 for px, py in placed):
+                    continue
+                if JG.get("paths") is not None and JG["paths"].distance(Point(x, y)) < 1.8:
+                    continue
+                add_tree(m, x, y, float(jg_z(x, y)[0]), rnd.uniform(3.5, 5.0), rnd.uniform(1.4, 2.0), "olive", rnd)
+                placed.append((x, y))
+                kinds["olive"] += 1
+    # Bamboo by the tea house and along the avenue wall.
+    for x, y in _j([(786.4, 706.0), (786.0, 697.0), (786.6, 727.0), (785.4, 683.0)]):
+        jg_bamboo(m, x, y, float(jg_z(x, y)[0]), rnd.uniform(5.0, 6.5), rnd)
+    for k_, v_ in kinds.items():
+        stats[f"jg_{k_}"] = v_
+    return placed
+
+
+def jg_shrubs(m, mns, mnt, placed, rnd, stats):
+    """Clipped azalea and box mounds (karikomi) where the LiDAR sees low
+    shrubs, more of them along the banks; a few in flower; irises in the
+    marsh."""
+    chm = np.nan_to_num(mns - mnt, nan=0.0)
+    keep_off = unary_union([JG["water"].buffer(0.5), JG["built"], JG["rim"], JG.get("paths") or Polygon()])
+    zone = JG["zone"].buffer(-0.7)
+    n = 0
+    x0, y0, x1, y1 = JG_BOX
+    for yy in np.arange(y0, y1, 1.7):
+        for xx in np.arange(x0, JG_EAST_X, 1.7):
+            x, y = xx + rnd.uniform(-0.5, 0.5), yy + rnd.uniform(-0.5, 0.5)
+            p = Point(x, y)
+            if not zone.contains(p) or keep_off.contains(p):
+                continue
+            r = int((Y1 - y) / RES)
+            c = int((x - X0) / RES)
+            h = float(chm[r, c])
+            near_w = JG["water"].distance(p)
+            if not ((0.35 < h < 2.8) or (near_w < 2.6 and rnd.random() < 0.6)):
+                continue
+            if any(math.hypot(x - px, y - py) < 1.6 for px, py in placed):
+                continue
+            w = rnd.uniform(0.9, 1.9)
+            jg_mound(m, x, y, float(jg_z(x, y)[0]), w, min(1.2, w * rnd.uniform(0.45, 0.65)), rnd,
+                     flowering=rnd.random() < 0.12)
+            n += 1
+    # Irises in the marsh.
+    marsh = Polygon(JG_MARSH).intersection(JG["water"]).buffer(-0.5)
+    leaf = np.array(hexrgb("#5f8a3c"))
+    k = 0
+    if not marsh.is_empty:
+        bx0, by0, bx1, by1 = marsh.bounds
+        for _ in range(140):
+            x, y = rnd.uniform(bx0, bx1), rnd.uniform(by0, by1)
+            if not marsh.contains(Point(x, y)) or LineString(JG_YATSU).distance(Point(x, y)) < 0.7:
+                continue
+            for _b in range(5):
+                a_ = rnd.uniform(0, 2 * math.pi)
+                _jg_limb(m, [x, y, JG_WATER - 0.05], [x + math.cos(a_) * 0.15, y + math.sin(a_) * 0.15, JG_WATER + 0.75],
+                         0.03, 0.005, leaf)
+            if rnd.random() < 0.4:
+                _jg_blob(m, x, y, JG_WATER + 0.7, 0.07, 0.07, 0.06, np.array(hexrgb("#6a4fb0")), rnd, kind=PLAIN,
+                         rough=0.1, nu=6, nv=4)
+            k += 1
+    stats["jg_mounds"] = n
+    stats["jg_irises"] = k
+
+
+def jardin_japonais(gm, bm, tm, mns, mnt, gz_fn, ways, stats):
+    """Build the Japanese Garden (see the note above)."""
+    if JG is None or JG["Z"] is None:
+        return 0
+    rnd = rng_for(JG_NAME)
+    # OSM paths in the garden (parks() lays them), for keeping plants off.
+    pl = []
+    for t, p_, c in ways:
+        if t.get("highway") in ("footway", "path", "steps") and len(p_) >= 2:
+            ln = LineString(p_)
+            if ln.intersects(JG["zone"]):
+                pl.append(ln.buffer(1.1))
+    JG["paths"] = unary_union(pl) if pl else Polygon()
+    jg_water(bm, stats)
+    jg_banks(gm, bm, rnd, stats)
+    jg_waterfall(bm, gm, rnd, stats)
+    jg_bridges(bm, rnd, stats)
+    jg_dry_garden(gm, bm, rnd, stats)
+    foot = [jg_pavilion(bm, stats), jg_teahouse(bm, stats)]
+    jg_azumaya(bm, rnd)
+    # The gates.
+    a, b, c, d = [np.array(p) for p in JG_GATE_N]
+    ctr = (a + b + c + d) / 4
+    Fn = Frame(bm, ctr, b - a)
+    jg_gate(bm, Fn, float(np.linalg.norm(b - a)), float(np.linalg.norm(d - a)),
+            float(np.nanmin(gz_fn(*np.array([a, b, c, d]).T))), rnd)
+    Fs = Frame(bm, JG_GATE_S[0], JG_GATE_S[1])
+    jg_gate(bm, Fs, JG_GATE_S[2], JG_GATE_S[3], float(np.nanmin(gz_fn(*np.array(
+        [Fs.xy(s, t) for s in (-2, 2) for t in (-1.4, 1.4)]).T))), rnd)
+    for (x, y), kind in JG_LANTERNS:
+        jg_lantern(bm, x, y, float(jg_z(x, y)[0]), kind, rnd)
+    # The source stone in its little basin by the north gate.
+    x, y = JG_SOURCE
+    z = float(jg_z(x, y)[0])
+    _jg_slab(gm, Point(x, y).buffer(1.0, 14), lambda X, Y: np.full(len(X), z), PEBBLES, hexrgb("#b5ad9f"), lift=0.05)
+    _jg_blob(bm, x, y, z + 0.35, 0.42, 0.42, 0.38, np.array(hexrgb("#8b877e")), rnd, kind=PLAIN, rough=0.03, nu=10, nv=6)
+    jg_avenue_wall(bm, gz_fn, stats)
+    placed = jg_trees(tm, mns, mnt, rnd, stats)
+    jg_shrubs(tm, mns, mnt, placed, rnd, stats)
+    JG["foot"] = foot
+    JG["slabs"] = unary_union([JG["rim"], Polygon(JG_DRY).buffer(0.2)] + [Point(x, y).buffer(r + 0.1) for x, y, r in JG_ISLETS])
+    stats["jg"] = 1
+    return 1
+
+
 # ---------------------------------------------------------------- parks ----
 # Parks and gardens all over the set: until now each was a flat OSM green
 # with the 50 cm photo's green and the LiDAR canopy blurred over it (soft
@@ -16146,6 +17166,9 @@ def parks(gm, bm, ways, pts, mnt, mns, ortho_hi, gz, fps, stats):
         roads.append(TRACK["line"].buffer(TRACK_HALF + 3.0))
     if SW is not None:
         roads.append(SW["poly"])
+    if JG is not None:
+        # The Japanese Garden's ponds are its own (jg_setup), not OSM's.
+        wet = [w_ for w_ in wet if not JG["zone"].contains(w_.representative_point())] + [JG["hard"]]
     hard = unary_union(wet + roads + [blds])
     # Paths from OSM, by width and surface.
     PW = {"path": 1.4, "footway": 2.2, "cycleway": 2.5, "pedestrian": 4.0, "steps": 2.4, "track": 3.0,
@@ -16284,7 +17307,7 @@ def parks(gm, bm, ways, pts, mnt, mns, ortho_hi, gz, fps, stats):
             v_ = f / np.maximum(np.median(f.reshape(-1, 3), 0), 1.0)[None, None]
             return np.clip(r_[None, None] * np.clip(v_, 0.75, 1.3) ** k, 0, 255)
         lawn_c, _, _ = _park_colour(o, (cl == 1) & veg & ~dark, 1.5 / R, hexrgb(PARK_LAWN_C), sat=1.2)
-        lawn_c = _around(lawn_c, PARK_LAWN_C)
+        lawn_c = _around(lawn_c, JG_MOSS if nm == JG_NAME else PARK_LAWN_C)
         bed_c, _, _ = _park_colour(o, (cl == 3) & veg & ~dark, 1.5 / R, hexrgb(PARK_BED_C), sat=1.2)
         bed_c = _around(bed_c, PARK_BED_C)
         path_c, _, _ = _park_colour(o, pale, 2.0 / R, hexrgb("#d8cdb8"), sat=0.8, lum_to=196.0)
@@ -16908,6 +17931,11 @@ def main():
     rampe_heights(mnt, ways)
     CONDA = condamine_setup(ways)
     ROCHER_GARDENS = rocher_gardens_setup(ways)
+    global JG
+    JG = jg_setup(ways)
+    if JG is not None:
+        # A 1 m ground grid under the Japanese Garden: the ponds' banks and the hills.
+        DETAIL_ZONES.append(JG_BOX)
     mnt_f = np.where(sea, np.nan, mnt)
     global TUNNEL
     TUNNEL = load_tunnel()
@@ -17035,7 +18063,7 @@ def main():
     canopy = ((chm > 2.5) & ~bgrow).astype(np.float32)
     canopy = ndimage.zoom(canopy, 0.5, order=1)
     print("Fontvieille podiums…", podium_setup(ways, mnt_f))
-    gm, gz = ground_mesh(peche_ground(yc_ground(solarium_ground(wq_ground(heliport_ground(podium_ground(mnt_ground)))))), sea)
+    gm, gz = ground_mesh(jg_ground(peche_ground(yc_ground(solarium_ground(wq_ground(heliport_ground(podium_ground(mnt_ground))))))), sea)
     print("podium walls…", podium_walls(gm, bm, stats), "m")
     print("heliport…", heliport(gm, bm, ortho_hi, stats), "triangles of apron and paint")
     print("west quays…", wq_build(gm, bm, sea, stats), "m of quay wall")
@@ -17078,6 +18106,9 @@ def main():
     print("north-east tip scrub…", ne_scrub(tm, mns, mnt_f, ortho_hi, bmask, ways, stats), "bushes")
     print("Digue…", digue(bm, tm, Raster(mnt_f), stats), "trees,", stats.get("digue_m"), "m of breakwater")
     print("La Condamine…", condamine(gm, bm, tm, ways, pts, mns, mnt_f, ortho, gz, fps, stats), "orange trees")
+    gz_fn = lambda x, y: ndimage.map_coordinates(gz, [(Y1 - np.asarray(y, float)) / GRID, (np.asarray(x, float) - X0) / GRID],
+                                                 order=1, mode="nearest")
+    print("Japanese Garden…", jardin_japonais(gm, bm, tm, mns, mnt_f, gz_fn, ways, stats), {k: v for k, v in stats.items() if k.startswith("jg_")})
     print("parks…", parks(gm, bm, ways, pts, mnt_f, mns, ortho_hi, gz, fps, stats), "parks and gardens")
     jpg = paint_ground(ways, mnt_f, ndimage.zoom(wq_sea_paint(sea).astype(np.float32), 0.5, order=1),
                        ndimage.zoom(bmask.astype(np.float32), 0.5, order=1), canopy, ortho,
