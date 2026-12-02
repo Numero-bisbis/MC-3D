@@ -1266,6 +1266,8 @@ def paint_ground(ways, mnt, sea, bmask, canopy, ortho, shadow=None, roofs=None):
             poly(np.asarray(q.exterior.coords), QA_WALK)
     # The breakwater's abutment: asphalt, walks and the Solarium's decks.
     digue_paint(poly, line)
+    # Larvotto's promenades and beach: grey under their slabs (shade only).
+    larvotto_paint(poly)
     if ARMES is not None:
         # Place d'Armes and the Rampe Major in their brick red (the viewer
         # reads the shade against it and lays the bricks).
@@ -3645,6 +3647,8 @@ def buildings(m, feats, mns, mnt, ortho, stats, facades, photo=None):
                     STADE_DONE.append(1)
                     footprint.append(stade_louis_ii(m, mns, mntR, photo, STADE_POLY, stats))
                 continue
+            if key in LV_DROP and LV is not None:
+                continue            # Larvotto's solar pergola and lifeguard tower: larvotto() builds them
             if key in WQ_DROP and WQ is not None:
                 continue            # Cap d'Ail's raised walk: wq_build() lays it as a walk, not a block
             if key in DIGUE_PARTS:
@@ -7488,6 +7492,8 @@ def no_tree_zones(ways):
     out.append(digue_zone())                       # digue() plants the abutment's walk
     if JG is not None:
         out.append(JG["zone"].buffer(0.5))          # jardin_japonais() plants its own
+    if LV is not None:
+        out.append(LV["notree"])                   # larvotto() plants the beach's palms and pines
     if FM is not None:
         out += [c.buffer(1.0) for c in FM["courts"]]
     if TUNNEL is not None and "open_ground" in TUNNEL:
@@ -17874,6 +17880,623 @@ def heli_hangar_doors(m, poly, base, H):
     return k
 
 
+# ------------------------------------------------------------- Larvotto ----
+# Larvotto beach as rebuilt in 2019-2021 (Renzo Piano Building Workshop,
+# Michel Desvigne for the planting): until now the generic pipeline drew
+# it from the 2021 LiDAR, flown while the works were still on, so it was a
+# grey slope of ground to the water with the promenade's edge smeared into
+# a ramp, the solar pergola as five plain 5 m blocks (BD TOPO), and no
+# breakwaters, beach clubs or parasols at all.
+#
+# What is there (IGN 20 cm photo, LiDAR, OpenStreetMap, street photos 2022
+# and 2025 on Mapillary): a curved promenade 430 m long in two levels. The
+# upper one (6.4-7.0 m NGF) is pale limestone, ending over the beach in a
+# white concrete slab whose nose overhangs a single-storey glazed front of
+# shops, cafés and the first-aid post at beach level (2.2 m); a thin glass
+# balustrade along it; a light pergola of solar panels on slim white posts
+# along its landward side, widening into three big roofs over the glass
+# lift and stair pavilions (Accès Sud, Centre, Nord). Below, a paved low
+# promenade and the beach of pale grey fine gravel, 29-50 m deep, in two
+# shallow bays shaped by a detached breakwater offshore and two groynes
+# (low concrete decks at 1 m on rock armour). On the sand, the concessions'
+# rows of white or straw parasols with their loungers, white tents, beige
+# windbreaks, a fenced playground, the lifeguard tower with its square
+# canopy, palms and parasol pines along the shops, and the swimming area's
+# buoy lines.
+#
+# Everything is placed along the promenade's edge, traced from the LiDAR
+# terrain (where it drops from the upper level to the beach) and smoothed:
+# s = metres along it from the south groyne to the north quay, t = metres
+# out toward the sea (negative: inland). Widths of the beach are the 20 cm
+# photo's waterline in that frame; the concessions, tents, trees and
+# pergola from the photo too (the pergola's plan is also OSM's: the
+# building=roof ways "Accès Sud/Centre/Nord" and the two long strips).
+LV_EDGE = [(1056936.6, 6303980.7), (1056932.7, 6303985.2), (1056929.0, 6303989.9), (1056925.6, 6303994.9),
+           (1056922.4, 6304000.0), (1056919.6, 6304005.3), (1056917.0, 6304010.7), (1056914.7, 6304016.2),
+           (1056912.7, 6304021.9), (1056911.0, 6304027.7), (1056909.7, 6304033.5), (1056908.7, 6304039.4),
+           (1056908.0, 6304045.4), (1056907.7, 6304051.4), (1056907.8, 6304057.4), (1056908.2, 6304063.4),
+           (1056909.0, 6304069.3), (1056910.1, 6304075.2), (1056911.6, 6304081.0), (1056913.3, 6304086.8),
+           (1056915.3, 6304092.4), (1056917.5, 6304098.0), (1056920.0, 6304103.4), (1056922.7, 6304108.8),
+           (1056925.5, 6304114.1), (1056928.5, 6304119.3), (1056931.6, 6304124.4), (1056934.9, 6304129.5),
+           (1056938.3, 6304134.4), (1056941.7, 6304139.3), (1056945.3, 6304144.1), (1056949.0, 6304148.8),
+           (1056952.8, 6304153.5), (1056956.7, 6304158.0), (1056960.7, 6304162.5), (1056964.8, 6304166.9),
+           (1056969.0, 6304171.2), (1056973.2, 6304175.5), (1056977.6, 6304179.6), (1056982.0, 6304183.7),
+           (1056986.5, 6304187.6), (1056991.1, 6304191.5), (1056995.7, 6304195.3), (1057000.4, 6304199.1),
+           (1057005.1, 6304202.7), (1057010.0, 6304206.3), (1057014.8, 6304209.8), (1057019.7, 6304213.2),
+           (1057024.7, 6304216.6), (1057029.7, 6304219.9), (1057034.8, 6304223.2), (1057039.8, 6304226.4),
+           (1057044.9, 6304229.5), (1057050.1, 6304232.6), (1057055.3, 6304235.6), (1057060.5, 6304238.6),
+           (1057065.7, 6304241.5), (1057071.0, 6304244.4), (1057076.3, 6304247.2), (1057081.7, 6304249.9),
+           (1057087.0, 6304252.5), (1057092.5, 6304255.1), (1057097.9, 6304257.6), (1057103.5, 6304259.9),
+           (1057109.0, 6304262.2), (1057114.6, 6304264.4), (1057120.2, 6304266.4), (1057125.9, 6304268.4),
+           (1057131.6, 6304270.2), (1057137.4, 6304271.9), (1057143.2, 6304273.4), (1057148.0, 6304274.7)]
+LV_BEACH_W = [(0, 29.2), (10, 30.8), (20, 30.6), (30, 31.2), (40, 32.4), (50, 30.8), (60, 31.4), (70, 32.4),
+              (80, 32.6), (90, 33.0), (100, 33.4), (110, 35.6), (120, 36.2), (130, 36.8), (140, 37.6), (150, 39.5),
+              (160, 38.8), (170, 39.0), (180, 40.4), (190, 41.6), (200, 43.6), (210, 44.2), (220, 46.8),
+              (230, 49.0), (240, 49.6), (250, 48.6), (260, 47.0), (270, 43.4), (280, 40.2), (290, 38.0),
+              (300, 36.0), (310, 32.6), (320, 30.8), (330, 29.6), (340, 29.6), (350, 30.8), (360, 32.8),
+              (370, 34.0), (380, 36.6), (390, 38.0), (400, 41.2), (410, 45.0), (420, 49.6)]  # (s, waterline t)
+LV_DECK_Z = [(0, 6.35), (20, 6.57), (60, 6.52), (80, 6.55), (100, 6.6), (120, 6.7), (150, 6.75), (180, 6.88),
+             (200, 6.97), (260, 6.97), (300, 7.05), (380, 7.05), (392, 6.75), (426, 6.72)]   # upper level (LiDAR)
+LV_FOOT = 2.2                 # m NGF: the beach at the foot of the shops (LiDAR)
+LV_LOW_T = 3.0                # the paved low promenade, from under the slab out to t 3
+LV_GLASS_T = -2.4             # the shops' glass front, under the slab's overhang
+LV_SLAB = 0.7                 # the slab's nose (white concrete)
+LV_DECK_T = -12.5             # how far inland the upper level is laid here (the generic ground beyond)
+LV_SINK_T = -7.5              # the ground grid under the slab sinks to the beach from here (the shops)
+# The solar pergola: two long strips (s0, s1, inner t at s0, s1, outer t at s0, s1) at 3.7 m over the
+# walk, and the three access roofs (s0, s1, t0, t1) at 5 m over the glass pavilions under them.
+LV_PV_STRIPS = [(121.0, 218.0, -14.5, -11.0, -10.3, -6.6), (267.5, 348.0, -12.0, -13.2, -7.8, -8.8)]
+LV_PV_LIFT = 3.7
+LV_ACCESS = [(86.5, 121.0, -17.0, -1.5), (218.0, 267.5, -11.5, 0.0), (348.0, 374.5, -13.0, -1.5)]
+LV_ACCESS_LIFT = 5.0
+LV_SKYLIGHTS = [152.0, 162.0, 169.5, 177.0, 186.0, 196.0, 207.0]      # dark glass squares over the shops
+LV_PV = "#27334a"             # solar panels, deep blue-grey
+LV_WHITE = "#f1f0eb"          # slab nose, pergola frame, tents, tower
+LV_STONE = "#ddd6c9"          # the promenades' pale limestone
+LV_SAND = "#d2cabd"           # dry fine gravel, pale grey with a warm cast (photos)
+LV_WET = "#a59c8e"            # wet at the waterline
+LV_UNDER = "#8f8d80"          # under the first metres of water
+# Palms and parasol pines along the shops at beach level (s, t, kind).
+LV_TREES = [(3, 5, "palm"), (12, 5, "palm"), (28, 6, "pine"), (33, 5, "palm"), (58, 6, "palm"), (62, 4, "palm"),
+            (85, 7, "palm"), (98, 6, "pine"), (104, 5, "palm"), (110, 6, "palm"), (126, 6, "palm"), (134, 5, "palm"),
+            (142, 6, "pine"), (153, 6, "palm"), (172, 6, "pine"), (178, 7, "palm"), (187, 7, "palm"),
+            (205, 6, "palm"), (212, 5, "palm"), (226, 6, "palm"), (247, 6, "pine"), (251, 6, "palm"),
+            (260, 5, "pine"), (267, 5, "pine"), (278, 5, "palm"), (284, 6, "palm"), (298, 4, "palm"),
+            (311, 6, "palm"), (323, 8, "palm"), (351, 6, "palm"), (360, 4, "palm"), (384, 6, "palm")]
+# The concessions: parasol rows (s0, s1, t0, t1, canopy colour, lounger colour, pitch along, pitch across).
+LV_CLUBS = [(100.0, 140.0, 15.0, 28.0, "#f3f1ea", "#f4f3ef", 2.6, 2.9),
+            (181.0, 218.0, 19.0, 32.0, "#c7ab7b", "#d8ccb5", 2.5, 2.7),     # straw parasols
+            (281.0, 357.0, 13.0, 28.0, "#f3f1ea", "#f4f3ef", 2.5, 2.8)]
+LV_TENTS = [(8.0, 20.0, 2.0, 7.0), (103.0, 131.0, 9.0, 13.5), (185.0, 200.0, 5.0, 16.0), (314.0, 322.0, 3.0, 9.0),
+            (323.0, 355.0, 2.0, 12.0), (376.0, 394.0, 3.0, 10.0), (400.0, 421.0, 3.0, 8.0)]
+LV_LIFEGUARD = (243.5, 29.5)
+LV_PLAYGROUND = (64.5, 79.5, 4.0, 13.4)
+# The breakwaters (traced on the 20 cm photo): low concrete decks at 1 m on rock armour (OSM
+# natural=bare_rock round each).
+LV_DECK = 1.0
+LV_N_QUAY = ([(1057156.5, 6304281.0), (1057197.0, 6304233.0)], 6.0)
+LV_N_ARM = ([(1057197.0, 6304232.0), (1057185.0, 6304198.5), (1057158.0, 6304186.0)], 6.5)
+LV_N_JETTY = ([(1057198.0, 6304236.0), (1057216.0, 6304255.0)], 8.0)     # the short jetty east of the elbow
+LV_DET = ([(1057047.5, 6304086.0), (1057083.0, 6304123.0)], 5.5)       # the detached breakwater
+LV_S_DECK = [(1056958.0, 6303994.0), (1056970.0, 6303993.5), (1056970.0, 6304000.0), (1056983.0, 6304011.0),
+             (1056986.0, 6304014.5), (1056990.5, 6304011.0), (1056991.0, 6304003.0), (1056983.5, 6303990.0),
+             (1056977.0, 6303982.5), (1056960.0, 6303985.0)]
+LV_S_HUT = ((1056975.5, 6304001.5), (0.6, 0.8), 11.0, 7.0, 3.3)        # the first-aid post on the south groyne
+LV_N_HUTS = [((1057207.0, 6304246.5), (0.69, 0.72), 7.0, 5.0, 3.0), ((1057212.5, 6304252.0), (0.69, 0.72), 4.0, 4.0, 2.6)]
+LV_BUOYS = [[(1056945.0, 6304037.0), (1057039.0, 6304091.0)],
+            [(1057083.0, 6304128.0), (1057153.8, 6304216.3), (1057182.5, 6304206.0)]]
+# BD TOPO's blocks for the pergola and the tower (2024): larvotto() builds them.
+LV_DROP = ("BATIMENT0000002476006729", "BATIMENT0000002476006745", "BATIMENT0000002476006753",
+           "BATIMENT0000002476006778", "BATIMENT0000002476006801")
+LV = None
+
+
+class LvCurve:
+    """The promenade's edge: (s, t) <-> Lambert-93, s along it (m), t out to sea."""
+
+    def __init__(self, pts):
+        p = np.asarray(pts, float)
+        d = np.r_[0.0, np.cumsum(np.hypot(*np.diff(p, axis=0).T))]
+        self.S = np.arange(0.0, d[-1] + 1e-6, 0.25)
+        self.P = np.column_stack([np.interp(self.S, d, p[:, 0]), np.interp(self.S, d, p[:, 1])])
+        # Chords between 6 m points: smooth the corners away a little.
+        k = 8
+        Ps = np.column_stack([ndimage.uniform_filter1d(self.P[:, i], 2 * k + 1, mode="nearest") for i in (0, 1)])
+        Ps[:k + 1], Ps[-k - 1:] = self.P[:k + 1], self.P[-k - 1:]
+        self.P = Ps
+        T = np.gradient(self.P, axis=0)
+        self.T = T / np.linalg.norm(T, axis=1)[:, None]
+        self.N = np.column_stack([self.T[:, 1], -self.T[:, 0]])     # right of the way north: the sea
+        self.L = float(self.S[-1])
+        from scipy.spatial import cKDTree
+        self.kd = cKDTree(self.P)
+
+    def _at(self, s):
+        s = np.asarray(s, float)
+        i = np.clip(np.round(s / 0.25).astype(int), 0, len(self.S) - 1)
+        over = s - self.S[i]                     # past either end: straight on along the end's tangent
+        return self.P[i] + over[..., None] * self.T[i], self.N[i], self.T[i]
+
+    def xy(self, s, t):
+        s, t = np.broadcast_arrays(np.asarray(s, float), np.asarray(t, float))
+        P, N, _ = self._at(s)
+        return P + t[..., None] * N
+
+    def st(self, x, y):
+        q = np.column_stack([np.ravel(x), np.ravel(y)])
+        _, j = self.kd.query(q)
+        d = q - self.P[j]
+        s = self.S[j] + (d * self.T[j]).sum(1)
+        t = (d * self.N[j]).sum(1)
+        return s.reshape(np.shape(x)), t.reshape(np.shape(x))
+
+    def E(self, s, t, z):
+        q = self.xy(s, t)
+        return enu_fast(q[..., 0], q[..., 1], z)
+
+    def frame(self, m, s):
+        _, _, T = self._at(np.array([s]))
+        return Frame(m, self.xy(np.array([s]), np.array([0.0]))[0], T[0])
+
+    def band(self, s0, s1, t0, t1, step=1.0):
+        """The polygon between t0 and t1 (numbers or functions of s)."""
+        ss = np.linspace(s0, s1, max(2, int(math.ceil((s1 - s0) / step)) + 1))
+        f0 = t0 if callable(t0) else (lambda s: np.full(np.shape(s), float(t0)))
+        f1 = t1 if callable(t1) else (lambda s: np.full(np.shape(s), float(t1)))
+        a, b = self.xy(ss, f0(ss)), self.xy(ss, f1(ss))
+        return orient(Polygon(np.r_[a, b[::-1]]).buffer(0), 1.0)
+
+
+def lv_w(s):
+    a = np.array(LV_BEACH_W, float)
+    return np.interp(s, a[:, 0], a[:, 1])
+
+
+def lv_deck_z(s):
+    a = np.array(LV_DECK_Z, float)
+    return np.interp(s, a[:, 0], a[:, 1])
+
+
+def lv_sand_z(s, t):
+    """The beach: 2.2 m at the shops, down to 0.3 at the waterline, then
+    under the water."""
+    w = lv_w(s)
+    u = np.clip((t - LV_LOW_T) / np.maximum(w - LV_LOW_T, 1.0), 0.0, None)
+    z = LV_FOOT - 0.05 - 1.85 * np.clip(u, 0, 1) ** 1.1
+    return np.where(t < LV_LOW_T, LV_FOOT + 0.05, np.where(u <= 1, z, 0.3 - 0.35 * (t - w)))
+
+
+def _lv_line_poly(pts, w):
+    return LineString(pts).buffer(w / 2, cap_style=2, join_style=2)
+
+
+def larvotto_setup(ways):
+    C = LvCurve(LV_EDGE)
+    # The breakwaters' decks.
+    a, b = LV_DET[0]
+    u = (np.array(b) - np.array(a)) / np.linalg.norm(np.array(b) - np.array(a))
+    nw = np.array([-u[1], u[0]])                    # toward the beach
+    det = unary_union([_lv_line_poly(LV_DET[0], LV_DET[1]),
+                       _lv_line_poly([tuple(np.array(a) + u * 2.2), tuple(np.array(a) + u * 2.2 + nw * 7.0)], 4.6),
+                       _lv_line_poly([tuple(np.array(b) - u * 2.2), tuple(np.array(b) - u * 2.2 + nw * 7.0)], 4.6)])
+    decks = [orient(Polygon(LV_S_DECK).buffer(0), 1.0), orient(det, 1.0),
+             orient(unary_union([_lv_line_poly(*LV_N_QUAY), _lv_line_poly(*LV_N_ARM),
+                                 _lv_line_poly(*LV_N_JETTY)]).buffer(0.3).buffer(-0.3), 1.0)]
+    deck_u = unary_union(decks)
+    # The beach (dry, to the waterline) and its first metres under water.
+    s_end = C.L
+    dry = C.band(-2.0, s_end, LV_GLASS_T, lambda s: lv_w(s))
+    wet = C.band(-2.0, s_end, lambda s: lv_w(s) - 0.5, lambda s: lv_w(s) + 3.0)
+    # The ends: the south groyne's root, the north quay.
+    south = Polygon([tuple(C.xy(np.array(0.0), np.array(LV_GLASS_T))), tuple(C.xy(np.array(-6.0), np.array(0.0))),
+                     (1056958.0, 6303994.0), tuple(C.xy(np.array(0.0), np.array(lv_w(0.0))))]).buffer(0)
+    north = Polygon([tuple(C.xy(np.array(s_end), np.array(LV_GLASS_T))), (1057156.0, 6304280.5),
+                     (1057193.5, 6304236.0), (1057191.0, 6304221.0),
+                     tuple(C.xy(np.array(s_end), np.array(lv_w(s_end))))]).buffer(0)
+    dry = unary_union([dry, south, north]).difference(deck_u.buffer(0.2))
+    wet = wet.difference(deck_u.buffer(0.2)).difference(dry)
+    low = C.band(0.0, s_end, LV_GLASS_T, LV_LOW_T)
+    rocks = []
+    zone = unary_union([C.band(-8.0, s_end + 8.0, LV_DECK_T - 0.5, lambda s: lv_w(s) + 40.0), deck_u.buffer(12.0)])
+    for tg, pts, closed in ways:
+        if closed and tg.get("natural") == "bare_rock" and len(pts) > 3:
+            g = Polygon(pts).buffer(0)
+            if g.intersects(deck_u.buffer(3.0)) and g.area > 100:
+                rocks.append(g)
+    rock_u = unary_union(rocks).difference(deck_u.buffer(0.15)).difference(dry) if rocks else Polygon()
+    zone = unary_union([zone, rock_u.buffer(2.0)])
+    print(f"  Larvotto: edge {C.L:.0f} m, beach {dry.area:.0f} m2, decks {deck_u.area:.0f} m2, armour {rock_u.area:.0f} m2")
+    return {"C": C, "decks": decks, "deck_u": deck_u, "dry": dry, "wet": wet, "low": low, "rock": rock_u,
+            "zone": zone, "upper": C.band(0.0, s_end, LV_DECK_T, 0.0),
+            "notree": unary_union([C.band(-8.0, s_end + 8.0, LV_DECK_T - 0.5, lambda s: lv_w(s) + 40.0), deck_u.buffer(4),
+                                   rock_u.buffer(1.0)])}
+
+
+def larvotto_sea(sea):
+    """Within the beach's zone, land is the beach, the low promenade, the
+    decks and what is inland of the slab's edge; the rest is sea (the 2021
+    LiDAR saw the works, not the beach as built)."""
+    if LV is None:
+        return sea
+    C = LV["C"]
+    zm = raster_mask(LV["zone"])
+    rr, cc = np.nonzero(zm)
+    x, y = cell_xy(rr, cc)
+    s, t = C.st(x, y)
+    land = (t < 0.0) & (s > -3.0) & (s < C.L + 3.0)
+    land |= contains_xy(LV["dry"], x, y) | contains_xy(LV["low"], x, y) | contains_xy(LV["deck_u"], x, y)
+    # (inland of the edge beyond the ends, what the LiDAR says)
+    out_ends = (s <= -3.0) | (s >= C.L + 3.0)
+    keep = out_ends & ~contains_xy(LV["dry"], x, y) & (t < 0.0)
+    sea = sea.copy()
+    sea[rr, cc] = np.where(keep, sea[rr, cc], ~land)
+    return sea
+
+
+def larvotto_ground(mnt):
+    """The 50 cm terrain for the ground grid: under the upper level's edge
+    the grid stays just under the slab, from t -7.5 it sinks to the beach
+    (the shops are there, behind their glass), the beach follows its own
+    profile, the decks their level."""
+    if LV is None:
+        return mnt
+    C = LV["C"]
+    out = mnt.copy()
+    zm = raster_mask(LV["zone"])
+    rr, cc = np.nonzero(zm)
+    x, y = cell_xy(rr, cc)
+    s, t = C.st(x, y)
+    on = (s > -1.0) & (s < C.L + 1.0)
+    v = out[rr, cc]
+    dz = lv_deck_z(np.clip(s, 0, C.L))
+    under = on & (t >= LV_DECK_T) & (t < LV_SINK_T)
+    v = np.where(under, np.fmin(np.nan_to_num(v, nan=99.0), dz - 0.15), v)
+    shop = on & (t >= LV_SINK_T) & (t < LV_GLASS_T + 0.5)
+    v = np.where(shop, LV_FOOT - 0.1, v)
+    sand = contains_xy(LV["dry"], x, y) | contains_xy(LV["low"], x, y) | contains_xy(LV["wet"], x, y)
+    v = np.where(sand & ~shop, lv_sand_z(s, t) - 0.12, v)
+    dk = contains_xy(LV["deck_u"], x, y)
+    v = np.where(dk, LV_DECK - 0.1, v)
+    out[rr, cc] = v
+    return out
+
+
+def larvotto_paint(poly):
+    """The ground map under the slabs: plain grey, so it carries just the
+    baked shade (the viewer draws the paving and the gravel)."""
+    if LV is None:
+        return
+    for g in (LV["upper"], LV["low"], LV["dry"], LV["wet"]):
+        for q in to_polys(g):
+            poly(np.asarray(q.exterior.coords), PARK_GREY)
+
+
+def _lv_slab(gm, poly, zf, colf, style, area=2.5):
+    n = 0.0
+    for q in to_polys(poly):
+        q = shapely.set_precision(q.simplify(0.05), 0.01)
+        if q.is_empty or q.geom_type != "Polygon" or q.area < 0.5 or not q.is_valid:
+            continue
+        for q2 in _safe_pieces(q):
+            tr = triangulate(orient(q2, 1.0), area=area)
+            if tr is None:
+                continue
+            v, tri = tr
+            z = zf(v[:, 0], v[:, 1])
+            P = enu_fast(v[:, 0], v[:, 1], z)
+            uv = np.column_stack([(v[:, 0] - X0) / (X1 - X0), (Y1 - v[:, 1]) / (Y1 - Y0)])
+            gm.add(P, [0.0, 0.0, 1.0], colf(v[:, 0], v[:, 1]), GROUND, uv=uv, idx=tri, style=style)
+            n += q2.area
+    return n
+
+
+def _lv_strip(m, C, s0, s1, t0, t1, z0, z1, col, sides="tT", top=True, bottom=False, step=2.0, cols=None):
+    """A curved box along the edge: t0/t1 and z0/z1 numbers or functions of s."""
+    n = max(1, int(math.ceil((s1 - s0) / step)))
+    ss = np.linspace(s0, s1, n + 1)
+    f = lambda v: (lambda s: v(s)) if callable(v) else (lambda s: np.full(np.shape(s), float(v)))
+    T0, T1, Z0, Z1 = f(t0), f(t1), f(z0), f(z1)
+    a, b = ss[:-1], ss[1:]
+    col = np.asarray(col, float)
+    up = np.tile([0.0, 0.0, 1.0], (n, 1))
+    if top:
+        tc = col * 1.02 if cols is None else cols
+        _quad(m, C.E(a, T0(a), Z1(a)), C.E(b, T0(b), Z1(b)), C.E(b, T1(b), Z1(b)), C.E(a, T1(a), Z1(a)), tc, up)
+    if bottom:
+        _quad(m, C.E(a, T0(a), Z0(a)), C.E(b, T0(b), Z0(b)), C.E(b, T1(b), Z0(b)), C.E(a, T1(a), Z0(a)), col * 0.86, -up)
+    for c, tf, sg in (("t", T0, -1.0), ("T", T1, 1.0)):
+        if c in sides:
+            w = (C.E(a, tf(a) + sg, Z0(a)) - C.E(a, tf(a), Z0(a)))
+            _quad(m, C.E(a, tf(a), Z0(a)), C.E(b, tf(b), Z0(b)), C.E(b, tf(b), Z1(b)), C.E(a, tf(a), Z1(a)), col, w)
+    for c, sv, sg in (("s", np.array([s0]), -1.0), ("S", np.array([s1]), 1.0)):
+        if c in sides:
+            w = C.E(sv + sg, T0(sv), Z0(sv)) - C.E(sv, T0(sv), Z0(sv))
+            _quad(m, C.E(sv, T0(sv), Z0(sv)), C.E(sv, T1(sv), Z0(sv)), C.E(sv, T1(sv), Z1(sv)), C.E(sv, T0(sv), Z1(sv)),
+                  col * 0.95, w)
+
+
+def _lv_boulder(m, x, y, z, r, col, rnd):
+    """A rough limestone block: the hull of a few points on a squashed ball."""
+    from scipy.spatial import ConvexHull
+    k = 9
+    th = rnd.uniform(0, 2 * math.pi, k)
+    ph = np.arccos(rnd.uniform(-0.8, 1.0, k))
+    rr_ = r * rnd.uniform(0.75, 1.15, k)
+    p = np.column_stack([rr_ * np.sin(ph) * np.cos(th) * rnd.uniform(0.9, 1.3), rr_ * np.sin(ph) * np.sin(th),
+                         rr_ * np.cos(ph) * 0.7])
+    try:
+        h = ConvexHull(p)
+    except Exception:          # noqa: BLE001 (degenerate)
+        return 0
+    tri = h.simplices.copy()
+    ctr = p.mean(0)
+    nrm = np.cross(p[tri[:, 1]] - p[tri[:, 0]], p[tri[:, 2]] - p[tri[:, 0]])
+    flip = ((p[tri].mean(1) - ctr) * nrm).sum(1) < 0
+    tri[flip] = tri[flip][:, [0, 2, 1]]
+    P = enu_fast(x + p[:, 0], y + p[:, 1], z + p[:, 2])
+    zc = z + p[tri].mean(1)[:, 2]
+    shade = np.where(zc < 0.25, 0.62, 1.0)[:, None] * rnd.uniform(0.88, 1.08)
+    m.tri(P[tri[:, 0]], P[tri[:, 1]], P[tri[:, 2]], np.asarray(col, float)[None] * shade, PLAIN)
+    return len(tri)
+
+
+def _lv_parasol(m, x, y, z, canopy, lounger, rnd, ax):
+    F = Frame(m, (x, y), ax)
+    pole = np.array(hexrgb("#d9d6cf"), float)
+    F.drum(0.0, 0.0, z, z + 2.3, 0.04, pole, n=5)
+    can = np.array(hexrgb(canopy), float) * rnd.uniform(0.96, 1.03)
+    R, zr = 1.2, z + 1.95
+    F.cone(0.0, 0.0, zr, R, 0.38, can, n=8, kind=PLAIN)
+    for i in range(8):
+        a0, a1 = i * math.pi / 4, (i + 1) * math.pi / 4
+        F.tri((R * math.cos(a0), R * math.sin(a0), zr), (R * math.cos(a1), R * math.sin(a1), zr), (0.0, 0.0, zr + 0.3),
+              can * 0.72, (0, 0, -1))
+    lc = np.array(hexrgb(lounger), float)
+    for o in (-0.5, 0.5):
+        F.box(o - 0.32, o + 0.32, -0.95, 0.95, z, z + 0.3, lc, sides="stST")
+        F.box(o - 0.32, o + 0.32, -0.95, -0.55, z + 0.3, z + 0.62, lc * 0.97, sides="stST")      # the back, landward
+
+
+def larvotto(gm, m, tm, stats):
+    if LV is None:
+        return 0
+    C = LV["C"]
+    rnd = rng_for("larvotto")
+    Cc = lambda h: np.array(hexrgb(h), float)
+    white, stone, pv = Cc(LV_WHITE), Cc(LV_STONE), Cc(LV_PV)
+    L = C.L
+    dz = lambda s: lv_deck_z(np.clip(s, 0, L))
+    st_ = lambda x, y: C.st(x, y)
+
+    # Ground slabs: the upper promenade (40 cm limestone slabs), the low
+    # promenade at the beach's level, the beach (fine gravel, wet near the
+    # water, darker under it).
+    def zup(x, y):
+        s, _ = st_(x, y)
+        return dz(s) + 0.03
+
+    def zbeach(x, y):
+        s, t = st_(x, y)
+        return lv_sand_z(s, t) + 0.03
+
+    def sand_col(x, y):
+        s, t = st_(x, y)
+        w = lv_w(np.clip(s, 0, L))
+        k = np.clip((t - (w - 4.0)) / 4.0, 0, 1)[:, None]
+        under = np.clip((t - w) / 2.5, 0, 1)[:, None]
+        c = Cc(LV_SAND)[None] * (1 - k) + Cc(LV_WET)[None] * k
+        c = c * (1 - under) + Cc(LV_UNDER)[None] * under
+        # Raked and trodden: broad patches a shade apart.
+        c *= (0.97 + 0.06 * np.sin(x * 0.21 + y * 0.13) * np.cos(y * 0.17 - x * 0.07))[:, None]
+        return c
+
+    n_up = _lv_slab(gm, LV["upper"], zup, lambda x, y: np.tile(stone, (len(x), 1)), 5)
+    n_low = _lv_slab(gm, LV["low"], zbeach, lambda x, y: np.tile(Cc("#d6cfc2"), (len(x), 1)), 5)
+    n_sand = _lv_slab(gm, unary_union([LV["dry"].difference(LV["low"]), LV["wet"]]), zbeach, sand_col, 15, area=3.0)
+
+    # The slab: its white nose over the beach, the soffit, the shops' glass
+    # front behind (frosted below the transom), white mullions; the ends
+    # closed. A glass balustrade (steel posts and rails) along the top.
+    zlo = lambda s: dz(s) - LV_SLAB
+    _lv_strip(m, C, 0.0, L, LV_GLASS_T, 0.0, zlo, lambda s: dz(s) + 0.02, white, sides="T", top=False, bottom=True)
+    _lv_strip(m, C, 0.0, L, -0.01, 0.0, lambda s: dz(s) - 0.12, lambda s: dz(s) - 0.08, white * 0.82, sides="T", top=False)
+    k = 0
+    for a in np.arange(0.0, L - 0.8, 1.65):
+        b = min(a + 1.65, L)
+        pa, pb = C.xy(np.array(a), np.array(LV_GLASS_T)), C.xy(np.array(b), np.array(LV_GLASS_T))
+        F = Frame(m, pa, pb - pa)
+        Lb = float(np.linalg.norm(pb - pa))
+        ztop = float(zlo(a))
+        F.glass("+t", 0.0, 0.0, Lb, LV_FOOT + 1.15, ztop, k, 0)
+        F.box(0.0, Lb, 0.0, 0.05, LV_FOOT, LV_FOOT + 1.15, Cc("#e3e4e1"), sides="T")          # frosted
+        F.box(-0.04, 0.04, 0.0, 0.12, LV_FOOT, ztop, white, sides="stST", top=False)           # mullion
+        F.box(0.0, Lb, 0.0, 0.1, LV_FOOT + 1.13, LV_FOOT + 1.2, white, sides="T")              # transom
+        k += 1
+    for sv, side in ((0.0, "s"), (L, "S")):
+        _lv_strip(m, C, sv, sv, LV_DECK_T, LV_GLASS_T, LV_FOOT - 0.3, lambda s: dz(s) + 0.02, stone * 0.92, sides=side,
+                  top=False)
+    e = np.arange(0.5, L - 0.5, 2.0)
+    A = C.xy(e[:-1], np.full(len(e) - 1, -0.3))
+    B = C.xy(e[1:], np.full(len(e) - 1, -0.3))
+    railing(m, A, B, dz(e[:-1]) + 0.03, STREET_RAIL, 1.05, zb=dz(e[1:]) + 0.03)
+    _lv_strip(m, C, 0.5, L - 0.5, -0.36, -0.24, lambda s: dz(s) + 1.02, lambda s: dz(s) + 1.08, Cc("#c9ccce"), sides="tT")
+
+    # The solar pergola: deep blue panels in a white frame on slim posts,
+    # 3.7 m over the walk; the access roofs higher, over glass pavilions
+    # (lifts and stairs down to the beach).
+    def canopy(s0, s1, ti, to, lift, posts_every):
+        zb = lambda s: dz(s) + lift
+        zt = lambda s: dz(s) + lift + 0.32
+        _lv_strip(m, C, s0, s1, ti, to, zb, zt, white, sides="tTsS", top=False, bottom=True)
+        n = max(1, int(math.ceil((s1 - s0) / 1.0)))
+        ss = np.linspace(s0, s1, n + 1)
+        cols = np.where((np.arange(n) % 2 == 0)[:, None], pv[None], pv[None] * 1.12)
+        fi = ti if callable(ti) else (lambda s: np.full(np.shape(s), float(ti)))
+        fo = to if callable(to) else (lambda s: np.full(np.shape(s), float(to)))
+        a, b = ss[:-1], ss[1:]
+        inset = 0.25
+        _quad(m, C.E(a, fi(a) + inset, zt(a) + 0.01), C.E(b, fi(b) + inset, zt(b) + 0.01),
+              C.E(b, fo(b) - inset, zt(b) + 0.01), C.E(a, fo(a) - inset, zt(a) + 0.01), cols, np.tile([0, 0, 1.0], (n, 1)))
+        for s in np.arange(s0 + 1.0, s1 - 0.5, posts_every):
+            for tt in (fi(np.array(s)) + 0.5, fo(np.array(s)) - 0.5):
+                x, y = C.xy(np.array(s), np.array(tt))
+                _cyl(m, float(x), float(y), float(dz(s)), float(zb(s)), 0.09, white, sides=8)
+
+    for s0, s1, ti0, ti1, to0, to1 in LV_PV_STRIPS:
+        ti = lambda s, a=ti0, b=ti1, s0=s0, s1=s1: a + (b - a) * (s - s0) / (s1 - s0)
+        to = lambda s, a=to0, b=to1, s0=s0, s1=s1: a + (b - a) * (s - s0) / (s1 - s0)
+        canopy(s0, s1, ti, to, LV_PV_LIFT, 7.5)
+    for s0, s1, t0, t1 in LV_ACCESS:
+        canopy(s0, s1, t0, t1, LV_ACCESS_LIFT, 8.0)
+        # The glass pavilion under it: two storeys of glass, white bands.
+        zp = float(dz((s0 + s1) / 2))
+        pv_poly = C.band(s0 + 2.5, s1 - 2.5, t0 + 2.5, min(t1 - 2.0, -3.0))
+        add_walls(m, pv_poly, zp, zp + LV_ACCESS_LIFT - 0.3, zp, 2.35, Cc("#9fb4bd"), WALL_GLASS, style=S_GLASS)
+        add_roof(m, pv_poly, zp + LV_ACCESS_LIFT - 0.3, white * 0.95, False)
+        _lv_strip(m, C, s0 + 2.5, s1 - 2.5, t0 + 2.45, min(t1 - 2.0, -3.0) + 0.05, zp + 2.3, zp + 2.5, white,
+                  sides="tTsS")
+    for s in LV_SKYLIGHTS:
+        _lv_strip(m, C, s - 1.5, s + 1.5, -6.2, -3.2, lambda q: dz(q), lambda q: dz(q) + 0.14, Cc("#3d4a52"),
+                  sides="tTsS", step=1.5)
+    # Benches on the upper walk, facing the sea, between the access roofs.
+    nb = 0
+    wood = Cc("#8b6a4c")
+    for s in np.arange(6.0, L - 4.0, 12.0):
+        if any(a - 2 < s < b + 2 for a, b, _, _ in LV_ACCESS):
+            continue
+        F = C.frame(m, s)
+        z = float(dz(s))
+        F.box(-1.0, 1.0, -2.2, -1.7, z + 0.38, z + 0.46, wood)
+        F.box(-1.0, 1.0, -2.25, -2.18, z + 0.46, z + 0.85, wood)
+        for o in (-0.8, 0.8):
+            F.box(o - 0.07, o + 0.07, -2.2, -1.7, z, z + 0.38, stone * 0.85)
+        nb += 1
+
+    # Trees along the shops at beach level.
+    nt = 0
+    for s, t, kind in LV_TREES:
+        x, y = C.xy(np.array(float(s)), np.array(float(t)))
+        z = float(lv_sand_z(np.array(float(s)), np.array(float(t))))
+        if kind == "palm":
+            add_tree(tm, float(x), float(y), z, float(rnd.uniform(7.5, 10.5)), float(rnd.uniform(2.6, 3.2)), "palm", rnd)
+        else:
+            add_tree(tm, float(x), float(y), z, float(rnd.uniform(8.0, 10.0)), float(rnd.uniform(3.6, 4.4)), "pine", rnd)
+        nt += 1
+    stats["trees"] += nt
+
+    # The concessions: parasols in rows with two loungers each, beige
+    # windbreaks round the sea side and the ends, white tents.
+    npar = 0
+    for s0, s1, t0, t1, can, lou, ds, dt in LV_CLUBS:
+        for s in np.arange(s0 + ds / 2, s1, ds):
+            for t in np.arange(t0 + dt / 2, t1, dt):
+                s_ = s + rnd.uniform(-0.12, 0.12)
+                x, y = C.xy(np.array(s_), np.array(t))
+                z = float(lv_sand_z(np.array(s_), np.array(t)))
+                _, _, T = C._at(np.array([s_]))
+                _lv_parasol(m, float(x), float(y), z, can, lou, rnd, T[0])
+                npar += 1
+        sc = Cc("#cdb999")
+        zw = lambda s, tt: lv_sand_z(s, np.full(np.shape(s), tt)) - 0.15
+        _lv_strip(m, C, s0, s1, t1 + 0.5, t1 + 0.56, lambda s: zw(s, t1 + 0.5), lambda s: zw(s, t1 + 0.5) + 1.25, sc,
+                  sides="tT", step=1.2)
+        for sv in (s0, s1):
+            for tt in np.arange(t0, t1 + 0.5, 1.0):
+                x, y = C.xy(np.array(sv), np.array(tt))
+                z = float(lv_sand_z(np.array(sv), np.array(tt)))
+                F = C.frame(m, sv)
+                F.box(-0.03, 0.03, tt, tt + 1.0, z - 0.15, z + 1.1, sc)
+    for s0, s1, t0, t1 in LV_TENTS:
+        zt = lambda s: np.full(np.shape(s), LV_FOOT + 3.0)
+        _lv_strip(m, C, s0, s1, t0, t1, LV_FOOT + 2.75, zt, white, sides="tTsS", bottom=True, step=1.5)
+        # A low ridge down the middle (tensioned canvas) and the posts.
+        _lv_strip(m, C, s0 + 0.5, s1 - 0.5, (t0 + t1) / 2 - 1.0, (t0 + t1) / 2 + 1.0, LV_FOOT + 3.0, LV_FOOT + 3.35,
+                  white * 0.97, sides="tTsS", step=1.5)
+        for s in np.arange(s0 + 0.3, s1, max(3.0, (s1 - s0) / max(1, round((s1 - s0) / 4.0)))):
+            for tt in (t0 + 0.3, t1 - 0.3):
+                x, y = C.xy(np.array(s), np.array(tt))
+                z = float(lv_sand_z(np.array(s), np.array(tt)))
+                _cyl(m, float(x), float(y), z, LV_FOOT + 2.8, 0.06, white * 0.95, sides=6)
+    # The lifeguard tower: a white frame, a platform with a rail, the square
+    # canopy on one mast, solar panels on top (photo, street photos 2022).
+    s, t = LV_LIFEGUARD
+    F = C.frame(m, s)
+    z = float(lv_sand_z(np.array(s), np.array(t)))
+    for o1 in (-0.9, 0.9):
+        for o2 in (-0.9, 0.9):
+            F.box(o1 - 0.06, o1 + 0.06, t + o2 - 0.06, t + o2 + 0.06, z, z + 2.5, white)
+    F.box(-1.3, 1.3, t - 1.3, t + 1.3, z + 2.45, z + 2.62, white, bottom=True)
+    F.box(-0.08, 0.08, t - 0.08, t + 0.08, z + 2.6, z + 4.6, white)
+    F.box(-2.5, 2.5, t - 2.5, t + 2.5, z + 4.55, z + 4.75, white, bottom=True)
+    F.box(-2.2, 2.2, t - 2.2, t + 2.2, z + 4.75, z + 4.79, pv)
+    F.box(-1.1, 1.1, t - 1.3, t - 1.25, z + 2.62, z + 3.6, Cc("#2f6fb3"))                    # blue board, sea side
+    for o in (-1.25, 1.25):
+        F.box(o - 0.03, o + 0.03, t - 1.3, t + 1.3, z + 3.5, z + 3.56, white)
+    for o in (0.1, 0.7):                                                                # the ladder, landward
+        F.quad((o, t - 3.0, z), (o + 0.06, t - 3.0, z), (o + 0.06, t - 1.3, z + 2.5), (o, t - 1.3, z + 2.5), white, (0, -1, 1))
+    for k_ in range(1, 9):
+        F.box(0.1, 0.76, t - 3.0 + 1.7 * k_ / 9 - 0.03, t - 3.0 + 1.7 * k_ / 9 + 0.03, z + 2.5 * k_ / 9 - 0.03,
+              z + 2.5 * k_ / 9 + 0.03, white, sides="tT")
+    # The playground: sand inside a low white fence, a slide tower and swings.
+    s0, s1, t0, t1 = LV_PLAYGROUND
+    zg = float(LV_FOOT + 0.06)
+    e = np.array([C.xy(np.array(s0), np.array(t0)), C.xy(np.array(s1), np.array(t0)), C.xy(np.array(s1), np.array(t1)),
+                  C.xy(np.array(s0), np.array(t1)), C.xy(np.array(s0), np.array(t0))])
+    railing(m, e[:-1], e[1:], np.full(4, zg), STREET_RAIL, 1.0)
+    Fp = C.frame(m, (s0 + s1) / 2)
+    Fp.box(-2.0, 0.0, t0 + 3.0, t0 + 5.0, zg, zg + 1.6, Cc("#d8483a"))
+    Fp.box(-2.2, 0.2, t0 + 2.8, t0 + 5.2, zg + 1.6, zg + 1.75, Cc("#2d6aa8"))
+    Fp.quad((0.0, t0 + 3.4, zg + 1.6), (3.0, t0 + 3.4, zg + 0.2), (3.0, t0 + 4.6, zg + 0.2), (0.0, t0 + 4.6, zg + 1.6),
+            Cc("#f0c419"), (1, 0, 1))
+    for o in (2.5, 5.5):
+        Fp.box(o - 0.06, o + 0.06, t1 - 3.5, t1 - 3.4, zg, zg + 2.2, Cc("#2d6aa8"))
+        Fp.box(o - 0.06, o + 0.06, t1 - 1.6, t1 - 1.5, zg, zg + 2.2, Cc("#2d6aa8"))
+    Fp.box(2.4, 5.6, t1 - 3.5, t1 - 1.5, zg + 2.2, zg + 2.3, Cc("#2d6aa8"))
+
+    # The breakwaters: concrete decks at 1 m standing in the water, rock
+    # armour (pale limestone blocks, dark and wet at the waterline) heaped
+    # round their sea side and ends; huts on the south groyne and the
+    # north quay; the buoy lines round the swimming area.
+    conc = Cc("#cbc7be")
+    for d in LV["decks"]:
+        for q in to_polys(d):
+            add_walls(m, q, -1.6, LV_DECK, -1.6, 100, conc * 0.88, PLAIN)
+            add_roof(m, q, LV_DECK, conc, False)
+            add_walls(m, q.buffer(0.03), -0.5, 0.25, -0.5, 100, Cc("#646a63"), PLAIN)       # wet band
+    for (cx, cy), ax, w, d, h in [LV_S_HUT] + LV_N_HUTS:
+        _box(m, cx, cy, ax, w, d, LV_DECK, LV_DECK + h, white)
+        _box(m, cx, cy, ax, w + 0.6, d + 0.6, LV_DECK + h, LV_DECK + h + 0.22, white * 0.96)
+        _box(m, cx, cy, ax, w * 0.5, d + 0.06, LV_DECK + 0.05, LV_DECK + 2.3, Cc("#4a5258"))       # glazed door band
+    nr = 0
+    rock_col = Cc("#a39a8a")
+    if not LV["rock"].is_empty:
+        R = LV["rock"]
+        du = LV["deck_u"]
+        x0r, y0r, x1r, y1r = R.bounds
+        g = np.mgrid[x0r:x1r:1.25, y0r:y1r:1.25].reshape(2, -1).T
+        g = g + rnd.uniform(-0.45, 0.45, g.shape)
+        inside = contains_xy(R, g[:, 0], g[:, 1])
+        g = g[inside]
+        for x, y in g:
+            dd = du.distance(Point(x, y))
+            ztop = 1.35 - 0.42 * dd + rnd.uniform(-0.25, 0.25)
+            if ztop < -0.9:
+                continue
+            r = float(rnd.uniform(0.6, 1.0))
+            nr += 1 if _lv_boulder(m, float(x), float(y), ztop - 0.45 * r, r, rock_col * rnd.uniform(0.9, 1.08), rnd) else 0
+    yellow = Cc("#f2c230")
+    nbuoy = 0
+    for line in LV_BUOYS:
+        ln = LineString(line)
+        for dpos in np.arange(0.0, ln.length, 2.6):
+            p = ln.interpolate(dpos)
+            _box(m, p.x, p.y, (1.0, 0.0), 0.36, 0.36, -0.05, 0.18, yellow if nbuoy % 4 else white)
+            nbuoy += 1
+    stats["larvotto"] = {"edge_m": round(L), "beach_m2": round(n_sand), "upper_m2": round(n_up), "low_m2": round(n_low),
+                         "parasols": npar, "trees": nt, "benches": nb, "boulders": nr, "buoys": nbuoy}
+    return npar
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--fetch", action="store_true", help="download the inputs first")
@@ -17919,6 +18542,9 @@ def main():
     # OpenStreetMap coastline follows the quays, so anything outside it is sea.
     land = coast_land(ways, sea)
     sea |= ~land
+    global LV
+    LV = larvotto_setup(ways)
+    sea = larvotto_sea(sea)
     global MT
     MT = mareterra_setup(ways, mnt, mns, ortho, sea, land)
     global PORTIER
@@ -18063,7 +18689,8 @@ def main():
     canopy = ((chm > 2.5) & ~bgrow).astype(np.float32)
     canopy = ndimage.zoom(canopy, 0.5, order=1)
     print("Fontvieille podiums…", podium_setup(ways, mnt_f))
-    gm, gz = ground_mesh(jg_ground(peche_ground(yc_ground(solarium_ground(wq_ground(heliport_ground(podium_ground(mnt_ground))))))), sea)
+    gm, gz = ground_mesh(jg_ground(larvotto_ground(peche_ground(yc_ground(solarium_ground(wq_ground(heliport_ground(
+        podium_ground(mnt_ground)))))))), sea)
     print("podium walls…", podium_walls(gm, bm, stats), "m")
     print("heliport…", heliport(gm, bm, ortho_hi, stats), "triangles of apron and paint")
     print("west quays…", wq_build(gm, bm, sea, stats), "m of quay wall")
@@ -18106,6 +18733,7 @@ def main():
     print("north-east tip scrub…", ne_scrub(tm, mns, mnt_f, ortho_hi, bmask, ways, stats), "bushes")
     print("Digue…", digue(bm, tm, Raster(mnt_f), stats), "trees,", stats.get("digue_m"), "m of breakwater")
     print("La Condamine…", condamine(gm, bm, tm, ways, pts, mns, mnt_f, ortho, gz, fps, stats), "orange trees")
+    print("Larvotto…", larvotto(gm, bm, tm, stats), "parasols,", (stats.get("larvotto") or {}).get("boulders"), "armour blocks")
     gz_fn = lambda x, y: ndimage.map_coordinates(gz, [(Y1 - np.asarray(y, float)) / GRID, (np.asarray(x, float) - X0) / GRID],
                                                  order=1, mode="nearest")
     print("Japanese Garden…", jardin_japonais(gm, bm, tm, mns, mnt_f, gz_fn, ways, stats), {k: v for k, v in stats.items() if k.startswith("jg_")})
