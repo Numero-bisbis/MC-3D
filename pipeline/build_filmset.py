@@ -97,7 +97,16 @@ RES = 0.5
 ORIGIN = (7.4280, 43.7395)          # Casino square: the model's 0,0
 GEOID_N = 48.9                      # same as viewer/main.js
 GRID = 3.0                          # ground mesh spacing, m
-TEX = 4096                          # ground map size, px (street-level sharpness)
+TEX = 4096                          # ground preview size, px
+# The ground map is painted at GROUND_PAINT px over the whole square, then
+# cut into GROUND_CELLS x GROUND_CELLS cells, each its own GROUND_CELL_PX
+# texture covering the cell plus GROUND_PAD metres all round (about 0.5 m a
+# pixel). Cells with no ground are left out, so the texels go to Monaco and
+# not to France or the open sea. See ground_cells().
+GROUND_PAINT = 7168
+GROUND_CELLS = 6
+GROUND_CELL_PX = 1152
+GROUND_PAD = 16.0
 SEA_FLOOR = -4.0
 
 WMS = "https://data.geopf.fr/wms-r"
@@ -1081,7 +1090,7 @@ PECHE_COLS = {"earth": "#a38d6c", "lawn_se": "#5e8446", "skate": "#bdbab3", "tur
 
 
 def paint_ground(ways, mnt, sea, bmask, canopy, ortho, shadow=None, roofs=None):
-    S = 6144
+    S = GROUND_PAINT
     px = S / (X1 - X0)
     # Monaco is paved almost everywhere: pale stone, not sand.
     img = Image.new("RGB", (S, S), tuple(hexrgb("#cdc7bb")))
@@ -1342,8 +1351,10 @@ def paint_ground(ways, mnt, sea, bmask, canopy, ortho, shadow=None, roofs=None):
     bm = Image.fromarray((bmask * 255).astype(np.uint8)).resize((S, S), Image.BILINEAR)
     ao = bm.filter(ImageFilter.GaussianBlur(int(4.5 * px)))
     arr = np.asarray(img).astype(np.float32)
+    del img
     aof = np.asarray(ao).astype(np.float32) / 255
     arr *= (1 - 0.32 * aof)[..., None]
+    del aof, ao, bm
     # Sun shadows of buildings and trees, soft-edged and a little blue.
     if shadow is not None:
         sh = Image.fromarray((shadow * 255).astype(np.uint8)).resize((S, S), Image.BILINEAR)
@@ -1354,18 +1365,25 @@ def paint_ground(ways, mnt, sea, bmask, canopy, ortho, shadow=None, roofs=None):
         dk = Image.new("L", (S, S), 0)
         ImageDraw.Draw(dk).polygon(xy(np.asarray(PECHE_DECK.exterior.coords)), fill=128)
         sh = sh * (1.0 - np.asarray(dk).astype(np.float32) / 255)
-        arr *= 1 - sh[..., None] * (1 - tint[None, None])
+        for k_ in range(3):
+            arr[..., k_] *= 1 - sh * (1 - tint[k_])
+        del sh
     # Shore: wet stone colour where the ground drops into the sea.
-    seai = np.asarray(Image.fromarray((sea * 255).astype(np.uint8)).resize((S, S), Image.BILINEAR)) / 255
+    # (float32 and in place from here: the map is 7168 px square)
+    seai = np.asarray(Image.fromarray((sea * 255).astype(np.uint8)).resize((S, S), Image.BILINEAR)).astype(np.float32) / 255
     # Quays: a band of pale dressed stone (the coping) along the water's edge.
     sea_hard = seai > 0.5
     cop = ndimage.binary_dilation(sea_hard, iterations=max(2, int(0.9 * px))) & ~sea_hard
     arr[cop] = arr[cop] * 0.3 + np.array(hexrgb("#ebe6da"), np.float32) * 0.7
-    arr = arr * (1 - seai[..., None]) + np.array(hexrgb("#2f6f86"))[None, None] * seai[..., None]
+    for k_, v_ in enumerate(hexrgb("#2f6f86")):
+        arr[..., k_] *= 1 - seai
+        arr[..., k_] += v_ * seai
+    del seai, sea_hard, cop
     # Paper-like grain so large areas do not look flat.
     g = np.random.default_rng(3).normal(0, 4, (S // 4, S // 4))
     g = np.asarray(Image.fromarray(g.astype(np.float32)).resize((S, S), Image.BILINEAR))
     arr += g[..., None]
+    del g
     # Real roofs: the 20 cm aerial photo inside the outlines of the roofs
     # that use it (a little crisper and warmer than the raw photo).
     if roofs is not None and roofs[0] is not None and roofs[1]:
@@ -1388,19 +1406,27 @@ def paint_ground(ways, mnt, sea, bmask, canopy, ortho, shadow=None, roofs=None):
                     dpm.polygon([(X - a0, Y - b0) for X, Y in xy(hole.coords)], fill=0)
                 canvas.paste(clean_roof_patch(patch, pm, px), (a0, b0), pm)
                 mk.paste(255, (a0, b0, a1, b1), pm)
-        mkf = np.asarray(mk).astype(np.float32)[..., None] / 255
+        mkf = np.asarray(mk).astype(np.float32) / 255
         ph = np.asarray(canvas).astype(np.float32)
-        gray = ph.mean(2, keepdims=True)
-        ph = gray + (ph - gray) * 1.12
-        ph = (ph - 118) * 1.1 + 126
-        ph *= np.array([1.03, 1.0, 0.96], np.float32)
-        arr = arr * (1 - mkf) + ph * mkf
+        del canvas, mk, hi
+        gray = ph.mean(2)
+        for k_, f_ in enumerate((1.03, 1.0, 0.96)):
+            c_ = ph[..., k_]
+            c_ -= gray
+            c_ *= 1.12
+            c_ += gray
+            c_ -= 118
+            c_ *= 1.1
+            c_ += 126
+            c_ *= f_
+            arr[..., k_] *= 1 - mkf
+            c_ *= mkf
+            arr[..., k_] += c_
+        del ph, gray, mkf
     arr = fairmont_paint(arr, px, ways, roofs[0] if roofs is not None else None)
-    img = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8)).resize((TEX, TEX), Image.LANCZOS)
-    b = io.BytesIO()
-    img.save(b, "JPEG", quality=86)
-    img.save(RAW / "ground-preview.jpg", quality=80)
-    return b.getvalue()
+    img = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8))
+    img.resize((TEX, TEX), Image.LANCZOS).save(RAW / "ground-preview.jpg", quality=80)
+    return img
 
 
 # -------------------------------------------------------------- buildings ----
@@ -13513,7 +13539,55 @@ def sea_plane(m):
 
 
 # --------------------------------------------------------------------- glb ----
-def write_glb(path, prims, ground_jpg, roof_jpg=None):
+def ground_cells(prims, img):
+    """Cut the ground map into cells (see GROUND_CELLS). Each ground-textured
+    triangle goes to the cell under its middle; one that reaches past that
+    cell's margin goes to a coarse whole-square map ("all"). Returns the
+    cells' JPEGs with their texture transforms, and the triangles of each
+    textured primitive by cell."""
+    C = GROUND_CELLS
+    pad = GROUND_PAD / (X1 - X0)
+    w = 1.0 / C + 2 * pad
+    tris, used = {}, {}
+    for k_, (mesh, textured) in enumerate(prims):
+        if textured is not True or not mesh.p:
+            continue
+        uv = np.concatenate(mesh.uv)
+        t3 = np.concatenate(mesh.i).reshape(-1, 3)
+        tu, tv = uv[t3, 0], uv[t3, 1]
+        ci = np.clip((tu.mean(1) * C).astype(int), 0, C - 1)
+        cj = np.clip((tv.mean(1) * C).astype(int), 0, C - 1)
+        u0, v0 = ci / C - pad, cj / C - pad
+        fit = ((tu.min(1) >= u0) & (tu.max(1) <= u0 + w) & (tv.min(1) >= v0) & (tv.max(1) <= v0 + w))
+        key = np.where(fit, ci * C + cj, -1)
+        tris[k_] = {}
+        for kk in np.unique(key):
+            sel = np.nonzero(key == kk)[0]
+            tris[k_][int(kk)] = sel
+            used[int(kk)] = used.get(int(kk), 0) + len(sel)
+    textures = {}
+    S = img.size[0] if used else 0
+    for kk in sorted(used):
+        if kk < 0:
+            im, tf = img.resize((2048, 2048), Image.LANCZOS), None
+        else:
+            ci, cj = divmod(kk, C)
+            u0, v0 = ci / C - pad, cj / C - pad
+            box_ = tuple(int(round(v * S)) for v in (u0, v0, u0 + w, v0 + w))
+            im = img.crop(box_).resize((GROUND_CELL_PX, GROUND_CELL_PX), Image.LANCZOS)
+            # The crop's own edges, in the square's [0, 1].
+            a0, b0 = box_[0] / S, box_[1] / S
+            sw, sh = (box_[2] - box_[0]) / S, (box_[3] - box_[1]) / S
+            tf = {"offset": [-a0 / sw, -b0 / sh], "scale": [1 / sw, 1 / sh]}
+        b = io.BytesIO()
+        im.save(b, "JPEG", quality=88)
+        textures[kk] = (b.getvalue(), tf)
+    print("ground map:", len([k for k in used if k >= 0]), "cells of", GROUND_CELL_PX, "px,",
+          round((w * (X1 - X0)) / GROUND_CELL_PX, 2), "m a pixel;", used.get(-1, 0), "triangles on the coarse map")
+    return {"textures": textures, "tris": tris}
+
+
+def write_glb(path, prims, ground_img, roof_jpg=None):
     """prims: list of (Mesh, textured): textured False, True (the ground
     map) or "roof" (the roof atlas). Positions are ENU; glTF is y-up."""
     bin_ = bytearray()
@@ -13539,33 +13613,65 @@ def write_glb(path, prims, ground_jpg, roof_jpg=None):
 
     materials = [
         {"pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 1], "metallicFactor": 0, "roughnessFactor": 0.9}},
-        {"pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 1], "baseColorTexture": {"index": 0},
-                                  "metallicFactor": 0, "roughnessFactor": 0.95}},
     ]
-    tex_view = add_view(ground_jpg)
-    images = [{"bufferView": tex_view, "mimeType": "image/jpeg"}]
-    if roof_jpg is not None:
-        materials.append({"pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 1], "baseColorTexture": {"index": 1},
-                                                   "metallicFactor": 0, "roughnessFactor": 0.8}})
-        images.append({"bufferView": add_view(roof_jpg), "mimeType": "image/jpeg"})
-    for mesh, textured in prims:
-        arr = mesh.arrays()
+    images = []
+
+    def add_texture(jpg, roughness, transform=None):
+        images.append({"bufferView": add_view(jpg), "mimeType": "image/jpeg"})
+        info = {"index": len(images) - 1}
+        if transform is not None:
+            info["extensions"] = {"KHR_texture_transform": transform}
+        materials.append({"pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 1], "baseColorTexture": info,
+                                                   "metallicFactor": 0, "roughnessFactor": roughness}})
+        return len(materials) - 1
+
+    roof_mat = add_texture(roof_jpg, 0.8) if roof_jpg is not None else None
+    cells = ground_cells(prims, ground_img)
+    cell_mat = {}
+    for key, (jpg, tf) in cells["textures"].items():
+        cell_mat[key] = add_texture(jpg, 0.95, tf)
+
+    def emit(mesh, mat, tris=None, arr=None):
+        arr = arr or mesh.arrays()
         if arr is None:
-            continue
-        p, n, c, uv, i = arr
+            return
+        p, n, c, uv, i = arr[:5]
+        uv2 = arr[5] if len(arr) > 5 else np.concatenate(mesh.uv2)
+        if tris is not None:
+            t3 = i.reshape(-1, 3)[tris]
+            keep = np.unique(t3)
+            remap = np.full(len(p), -1, np.int64)
+            remap[keep] = np.arange(len(keep))
+            i = remap[t3].ravel()
+            p, n, c, uv, uv2 = p[keep], n[keep], c[keep], uv[keep], uv2[keep]
         yup = lambda q: np.column_stack([q[:, 0], q[:, 2], -q[:, 1]]).astype("<f4")
         attrs = {
             "POSITION": acc(yup(p), 5126, "VEC3", 34962, minmax=True),
             "NORMAL": acc(yup(n), 5126, "VEC3", 34962),
             "COLOR_0": acc(c.astype(np.uint8), 5121, "VEC4", 34962, normalized=True),
+            # The whole square's [0, 1]: the night lights and the sea's
+            # shore map read it too; each ground cell's texture maps it
+            # with KHR_texture_transform.
             "TEXCOORD_0": acc(uv.astype("<f4"), 5126, "VEC2", 34962),
             # Every primitive has a second set (zeros except on the road
             # surfaces), so the viewer's one shader can read it everywhere.
-            "TEXCOORD_1": acc(np.concatenate(mesh.uv2).astype("<f4"), 5126, "VEC2", 34962),
+            "TEXCOORD_1": acc(uv2.astype("<f4"), 5126, "VEC2", 34962),
         }
-        idx = acc(i.astype("<u4"), 5125, "SCALAR", 34963)
-        mat = 2 if textured == "roof" and roof_jpg is not None else (1 if textured else 0)
+        idx = acc(np.asarray(i).astype("<u4"), 5125, "SCALAR", 34963)
         meshes_p.append({"attributes": attrs, "indices": idx, "material": mat})
+
+    for k_, (mesh, textured) in enumerate(prims):
+        if textured == "roof":
+            emit(mesh, roof_mat if roof_mat is not None else 0)
+        elif textured:
+            arr = mesh.arrays()
+            if arr is None:
+                continue
+            arr = arr + (np.concatenate(mesh.uv2),)
+            for key, tris in cells["tris"].get(k_, {}).items():
+                emit(mesh, cell_mat[key], tris, arr)
+        else:
+            emit(mesh, 0)
     gltf = {
         "asset": {"version": "2.0", "generator": "MC-3D build_filmset.py"},
         # One mesh (and node) per primitive: the compressor quantises each
@@ -13577,6 +13683,7 @@ def write_glb(path, prims, ground_jpg, roof_jpg=None):
         "meshes": [{"primitives": [q]} for q in meshes_p],
         "materials": materials,
         "images": images,
+        "extensionsUsed": ["KHR_texture_transform"],
         "samplers": [{"magFilter": 9729, "minFilter": 9987, "wrapS": 33071, "wrapT": 33071}],
         "textures": [{"source": k, "sampler": 0} for k in range(len(images))],
         "buffers": [{"byteLength": len(bin_)}],
@@ -18784,7 +18891,7 @@ def main():
         # meshopt: 16-bit positions within each mesh's own bounds keep about
         # 2 cm precision over the district (see write_glb).
         subprocess.run(["npx", "--yes", "@gltf-transform/cli@4.1.1", "meshopt", str(raw), str(out),
-                        "--quantize-position", "16", "--quantize-texcoord", "14",
+                        "--quantize-position", "16", "--quantize-texcoord", "16",
                         "--quantize-normal", "8"], check=True)
         raw.unlink()
     tris = sum(len(np.concatenate(x[0].i)) // 3 for x in prims if x[0].i)
