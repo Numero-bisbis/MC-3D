@@ -311,6 +311,51 @@
               material.roughness = 0.97;
             }
             material.diffuse = col * shade;
+          } else if (a255 > 0.5 && a255 < 2.5) {
+            // The Japanese Garden (build_filmset.py jardin_japonais): 1 the
+            // dry garden's raked gravel, in ridges 9 cm apart that ring the
+            // rock islands (texCoord_1.x: metres from the rocks, or across
+            // the bed); 2 rounded pebbles on the ponds' banks and islets.
+            // The vertex colour is the stone's; the map under them is plain
+            // grey (#9a9a9a) and gives just the shade, as under the parks.
+            float sc = length(czm_model[0].xyz);
+            vec2 wp = fsInput.attributes.positionMC.xz * sc;
+            float px = length(fwidth(wp));
+            vec3 base = czm_srgbToLinear(c.rgb);
+            float shade = clamp(dot(mapC, vec3(0.3, 0.59, 0.11)) / 0.3231, 0.35, 1.12);
+            vec3 col = base;
+            if (a255 < 1.5) {
+              float u = fsInput.attributes.texCoord_1.x / 0.09;
+              float aa = fwidth(u);
+              float ridge = 0.5 + 0.5 * cos(u * 6.2832);
+              ridge = mix(ridge, 0.5, clamp(aa * 1.2 - 0.2, 0.0, 1.0));
+              col *= mix(0.84, 1.06, ridge);
+              float grit = 1.0 - smoothstep(0.004, 0.02, px);
+              col *= mix(1.0, mix(0.9, 1.08, hash12(floor(wp * 70.0))), grit);
+              material.roughness = 0.95;
+            } else {
+              vec2 q = wp / 0.075;
+              vec2 ic = floor(q), fc = fract(q);
+              float dmin = 9.0, id = 0.0;
+              for (int yy = -1; yy <= 1; yy++) {
+                for (int xx = -1; xx <= 1; xx++) {
+                  vec2 g = vec2(float(xx), float(yy));
+                  vec2 o = vec2(hash12(ic + g), hash12(ic + g + 17.3));
+                  vec2 r = g + 0.15 + o * 0.7 - fc;
+                  float d = dot(r, r);
+                  if (d < dmin) { dmin = d; id = hash12(ic + g + 5.1); }
+                }
+              }
+              float dd = sqrt(dmin);
+              float stone = 1.0 - smoothstep(0.32, 0.5, dd);
+              vec3 tint = mix(vec3(0.72, 0.70, 0.66), vec3(1.1, 1.07, 1.02), id);
+              if (id > 0.86) tint *= vec3(0.78, 0.76, 0.8);
+              vec3 pc = col * tint * (1.06 - 0.35 * dd);
+              float near = 1.0 - smoothstep(0.015, 0.05, px);
+              col = mix(col * 0.95, mix(col * 0.5, pc, stone), near);
+              material.roughness = 0.8;
+            }
+            material.diffuse = col * shade;
           } else if (a255 > 8.5) {
             // Pavements along the circuit (style 9 red brick pavers, 10
             // pale stone slabs): laid brick by brick in world metres, so
@@ -854,6 +899,98 @@
           material.diffuse = mix(base, vec3(0.04, 0.06, 0.08), band * 0.9);
           material.roughness = kind > 6.5 ? 0.35 : 0.9;
           material.specular = vec3(kind > 6.5 ? 0.06 : 0.02);
+        } else if (kind < 8.5 && a255 - kind * 16.0 > 0.5 && a255 - kind * 16.0 < 2.5) {
+          // The Japanese Garden's water (build_filmset.py jardin_japonais).
+          // Style 1, the koi pond: still, dark green water with slow
+          // ripples, the sky's dim reflection, lily pads and pink lotus
+          // flowers, and koi (orange, white and red, gold) gliding round
+          // slow loops just under the surface. Style 2, the waterfall:
+          // white streaks pouring down (texCoord_0.y along the fall), and
+          // the churned foam where it lands (texCoord_0 = metres from the
+          // middle, -1).
+          float sc = length(czm_model[0].xyz);
+          vec3 p = fsInput.attributes.positionMC;
+          vec2 wp = p.xz * sc;
+          float t = u_time;
+          float px = length(fwidth(wp));
+          vec3 vEC = normalize(-fsInput.attributes.positionEC);
+          vec3 wc;
+          if (a255 - kind * 16.0 < 1.5) {
+            vec2 g = vec2(0.0);
+            g += vec2(0.9, 0.4) * cos(dot(wp, vec2(0.9, 0.4)) * 3.0 + t * 1.3);
+            g += vec2(-0.5, 0.8) * cos(dot(wp, vec2(-0.5, 0.8)) * 4.1 + t * 1.7);
+            g += vec2(0.2, -0.95) * 0.6 * cos(dot(wp, vec2(0.2, -0.95)) * 7.3 + t * 2.3);
+            vec3 nMC = normalize(vec3(0.02 * g.x, 1.0, 0.02 * g.y));
+            vec3 nEC = normalize(czm_normal * nMC);
+            float cosv = clamp(dot(nEC, vEC), 0.0, 1.0);
+            float fres = 0.02 + 0.98 * pow(1.0 - cosv, 5.0);
+            wc = vec3(0.020, 0.046, 0.032) * mix(0.75, 1.25, vnoise(wp * 0.35));
+            float near = 1.0 - smoothstep(0.02, 0.12, px);
+            // Koi: one per 4 m cell (some cells empty), each on its own loop.
+            vec2 cell = floor(wp / 4.0);
+            float h = hash12(cell + 3.7);
+            if (h < 0.6 && near > 0.0) {
+              vec2 ctr = cell * 4.0 + 2.0;
+              float rad = 0.8 + 0.7 * hash12(cell + 9.1);
+              float dirn = h < 0.3 ? 1.0 : -1.0;
+              float ang = t * (0.12 + 0.1 * hash12(cell + 1.3)) * dirn + h * 40.0;
+              vec2 pos = ctr + rad * vec2(cos(ang), sin(ang));
+              vec2 fwd = dirn * vec2(-sin(ang), cos(ang));
+              vec2 lp = wp - pos;
+              vec2 bl = vec2(dot(lp, fwd), dot(lp, vec2(-fwd.y, fwd.x)));
+              bl.y += 0.03 * sin(bl.x * 9.0 - t * 6.0);         // the body sways
+              float body = 1.0 - smoothstep(0.85, 1.0, length(bl / vec2(0.26, 0.075)));
+              float tail = (1.0 - smoothstep(0.0, 0.02, abs(bl.y) - 0.07 * (-bl.x - 0.2) / 0.14))
+                         * step(-0.36, bl.x) * step(bl.x, -0.2);
+              float fish = max(body, tail);
+              float kc = hash12(cell + 6.6);
+              vec3 koi = kc < 0.4 ? vec3(0.85, 0.28, 0.04) : (kc < 0.7 ? vec3(0.85, 0.82, 0.78) : (kc < 0.85 ? vec3(0.9, 0.62, 0.12) : vec3(0.08, 0.07, 0.07)));
+              if (kc > 0.4 && kc < 0.7) {
+                float patchy = step(0.55, vnoise(bl * 14.0 + h * 50.0));
+                koi = mix(koi, vec3(0.78, 0.12, 0.04), patchy);
+              }
+              wc = mix(wc, koi * 0.55, fish * 0.85 * near);
+            }
+            // Lily pads, a few lotus flowers.
+            vec2 lc = floor(wp / 1.3);
+            float lh = hash12(lc + 2.2);
+            float pad = 0.0;
+            vec3 padc = vec3(0.07, 0.15, 0.04);
+            if (lh < 0.22) {
+              vec2 lpos = lc * 1.3 + 0.35 + 0.6 * vec2(hash12(lc + 4.4), hash12(lc + 8.8));
+              vec2 d = wp - lpos;
+              float pr = 0.18 + 0.16 * hash12(lc + 7.7);
+              float a = atan(d.y, d.x) + lh * 30.0;
+              float notch = step(0.25, abs(mod(a, 6.2832) - 3.1416));
+              pad = (1.0 - smoothstep(pr - 0.015, pr, length(d))) * mix(1.0, notch, step(0.5, length(d) / pr));
+              padc *= mix(0.8, 1.2, hash12(lc + 1.1));
+              if (lh < 0.05) {
+                float fl = 1.0 - smoothstep(0.05, 0.075, length(d - vec2(0.05, 0.03)));
+                padc = mix(padc, vec3(0.85, 0.45, 0.55), fl);
+              }
+            }
+            wc = mix(wc, vec3(0.05, 0.09, 0.10), fres * 0.6);
+            wc = mix(wc, padc, pad);
+            // Sun glints on the ripples.
+            vec3 rEC = reflect(-vEC, nEC);
+            wc += vec3(1.0, 0.92, 0.78) * pow(max(dot(rEC, czm_lightDirectionEC), 0.0), 300.0) * (1.0 - pad) * 0.8;
+          } else {
+            vec2 uv = fsInput.attributes.texCoord_0;
+            if (uv.y < -0.5) {
+              float r = uv.x;
+              float f = (1.0 - smoothstep(0.2, 0.9, r)) * (0.55 + 0.45 * vnoise(wp * 5.0 + vec2(t * 0.8, -t * 0.6)));
+              wc = mix(vec3(0.03, 0.06, 0.05), vec3(0.7, 0.76, 0.76), f);
+            } else {
+              float st = vnoise(vec2(uv.x * 9.0, uv.y * 3.0 - t * 2.4)) * 0.6 + vnoise(vec2(uv.x * 23.0, uv.y * 7.0 - t * 3.6)) * 0.4;
+              wc = mix(vec3(0.16, 0.24, 0.22), vec3(0.8, 0.86, 0.86), smoothstep(0.3, 0.7, st));
+            }
+          }
+          material.diffuse = vec3(0.0);
+          material.specular = vec3(0.0);
+          material.roughness = 1.0;
+          material.normalEC = -normalize(czm_lightDirectionEC);
+          material.occlusion = 0.0;
+          material.emissive = wc * mix(1.0, 0.3, u_night);
         } else if (kind < 8.5) {        // sea: moving ripples and sun glints
           vec3 p = fsInput.attributes.positionMC;
           float t = u_time;
