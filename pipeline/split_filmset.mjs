@@ -13,7 +13,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { Document, NodeIO } from "@gltf-transform/core";
-import { ALL_EXTENSIONS, EXTMeshoptCompression, KHRMeshQuantization } from "@gltf-transform/extensions";
+import { ALL_EXTENSIONS, EXTMeshoptCompression, KHRMeshQuantization, KHRTextureTransform } from "@gltf-transform/extensions";
 import { MeshoptDecoder, MeshoptEncoder } from "meshoptimizer";
 
 const CELL = 250;          // metres
@@ -103,6 +103,7 @@ for (const [key, cell] of cells) {
   const scene = d.createScene();
   const mats = new Map();
   const texUsed = [];
+  let ttExt = null;
   for (const part of parts) {
     const list = part.byCell.get(key);
     if (!list) continue;
@@ -137,6 +138,14 @@ for (const [key, cell] of cells) {
           const info = m.getBaseColorTextureInfo(), ninfo = nm.getBaseColorTextureInfo();
           ninfo.setTexCoord(info.getTexCoord()).setMagFilter(info.getMagFilter()).setMinFilter(info.getMinFilter())
             .setWrapS(info.getWrapS()).setWrapT(info.getWrapT());
+          // The ground map comes in cells, each placed by a texture transform.
+          const tf = info.getExtension("KHR_texture_transform");
+          if (tf) {
+            if (!ttExt) ttExt = d.createExtension(KHRTextureTransform);
+            const nt_ = ttExt.createTransform().setOffset(tf.getOffset()).setScale(tf.getScale()).setRotation(tf.getRotation());
+            if (tf.getTexCoord() != null) nt_.setTexCoord(tf.getTexCoord());
+            ninfo.setExtension("KHR_texture_transform", nt_);
+          }
         }
         mats.set(m, nm);
       }
