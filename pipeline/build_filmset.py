@@ -3687,6 +3687,15 @@ def buildings(m, feats, mns, mnt, ortho, stats, facades, photo=None):
             if key == CHAPITEAU:
                 footprint.append(chapiteau(m, mntR, stats))
                 continue
+            if key == MCB_HOTEL and MCB is not None:
+                footprint += mcb_hotel(m, mntR, stats)
+                stats["landmarks"] = stats.get("landmarks", 0) + 1
+                continue
+            if key == MCB_ROTUNDA and MCB is not None:
+                footprint.append(mcb_rotunda(m, mntR, stats))
+                continue
+            if key in MCB_DROP and MCB is not None:
+                continue            # the resort's cabanas and terraces: mcb_resort() builds them
             if key == YC:
                 footprint += yacht_club(m, mntR, stats)
                 stats["landmarks"] = stats.get("landmarks", 0) + 1
@@ -7520,6 +7529,8 @@ def no_tree_zones(ways):
         out.append(JG["zone"].buffer(0.5))          # jardin_japonais() plants its own
     if LV is not None:
         out.append(LV["notree"])                   # larvotto() plants the beach's palms and pines
+    if MCB is not None:
+        out.append(MCB["zone"])                    # mcb_trees() plants the resort's palms
     if FM is not None:
         out += [c.buffer(1.0) for c in FM["courts"]]
     if TUNNEL is not None and "open_ground" in TUNNEL:
@@ -18604,6 +18615,892 @@ def larvotto(gm, m, tm, stats):
     return npar
 
 
+# ------------------------------------------------------ Monte-Carlo Bay ----
+# The Monte-Carlo Bay Hotel & Resort (SBM, 2005, 40 avenue Princesse Grace)
+# on the Larvotto peninsula, and the lagoon, pools and gardens in front of
+# it, built piece by piece.
+#
+# The hotel is an L of two long wings with three square corner pavilions,
+# all on one grid turned 14.3 degrees from Lambert-93's axes (the BD TOPO,
+# OSM building parts 664388468-71 and the LiDAR agree on it to a metre).
+# Plan and heights from the 2021 LiDAR: the street at 9.4 m NGF; wings 21-22 m
+# deep with their eaves at 46.9 and a mansard to a flat top at 51.0;
+# pavilions 27 m square, eaves 53.7, low hipped tiled roofs (20 degrees, the
+# LiDAR rises 0.36 m per m) truncated at 57.8 round a small square lantern;
+# a 45-degree chamfer at the inner corner, with a two-storey range along the
+# courtyard (OSM 664388475, its top at 20.2) under a green copper roof. The
+# rotunda south-west of it (BD TOPO 324296989) is the indoor pool's hall, a
+# drum 15 m across under a shallow pale cone with a glass oculus. The
+# porte-cochère on the street (OSM 664388474, building=roof) stands 12 m
+# high on columns.
+# Look (Wikimedia Commons photos, panoramio 2008-2013 and later): a pink
+# rusticated base of two storeys with tall arched windows, then pale cream
+# storeys with white surrounds, an arched row every third floor with a
+# white string course and little balustraded balconies, white quoins on the
+# pavilions, a heavy white cornice, terracotta tiles on the pavilions and
+# verdigris on the wings' mansards and the courtyard range.
+# The lagoon (sand-bottomed, turquoise) traced on the IGN 20 cm photo: an
+# island with a blue-domed octagonal gazebo by the stone footbridge, two
+# planted islets and a raised jacuzzi in the south arm, a green-roofed
+# gazebo at the south end; the indoor-outdoor pool by the rotunda; the
+# terraces round them (terracotta tiles, pale stone, sand, lawns and beds)
+# sorted from the photo like the parks; little tile-roofed cabanas and a
+# two-storey belvedere (OSM 495740937-42, BD TOPO 324296986-8); the white
+# slatted pergola over the beach restaurant and the round pergola of the
+# rose garden at the south; parasols and loungers where the photo has them;
+# palms, pines and cypresses where the LiDAR has crowns.
+MCB_HOTEL = "BATIMENT0000000324296992"
+MCB_ROTUNDA = "BATIMENT0000000324296989"
+MCB_DROP = ("BATIMENT0000000324296986", "BATIMENT0000000324296987", "BATIMENT0000000324296988",
+            "BATIMENT0000000324296993")        # cabanas and the south terraces' outline: mcb_resort() builds them
+MCB_O = (1057330.0, 6304440.0)
+MCB_U = (math.cos(math.radians(14.3)), math.sin(math.radians(14.3)))   # s along the street front, t south
+MCB_FL0, MCB_FH = 9.5, 3.4              # ground floor (the street's level), storey height
+MCB_BASE_TOP = 16.3                     # the pink base ends (two storeys)
+MCB_WING_EAVE, MCB_WING_TOP = 46.9, 51.0
+MCB_PAV_EAVE, MCB_PAV_TOP = 53.7, 57.85
+# Plan, in the hotel's frame (s, t): rectangles s0, s1, t0, t1.
+MCB_PAVS = [(4.5, 31.5, -32.25, -5.75), (67.5, 95.0, -32.5, -5.75), (68.75, 96.0, 31.5, 59.25)]
+MCB_NWING = (31.5, 67.5, -30.25, -8.5)
+MCB_EWING = (71.5, 92.75, -5.75, 31.5)
+MCB_CHAMFER = [(55.5, -8.5), (71.5, 7.0)]
+MCB_LOW = [(52.9, -1.7), (31.5, -1.8), (31.5, -8.7), (54.3, -8.6), (71.8, 7.1), (71.7, 30.5), (64.7, 30.5),
+           (64.7, 8.8)]                 # OSM 664388475 in the frame
+MCB_LOW_TOP = 20.2
+MCB_PORCH = (37.7, 60.75, -42.5, -30.25)
+MCB_PORCH_TOP = 21.8
+MCB_ROT_C, MCB_ROT_R = (24.2, 36.8), 15.0
+MCB_ROT_EAVE = 15.6
+
+MCB_CREAM = "#ebd8c0"
+MCB_PINK = "#d79c84"
+MCB_WHITE = "#f3eee3"
+MCB_TILE = "#c3784c"
+MCB_COPPER = "#82ab9b"
+MCB_ZINC = "#6b7276"
+MCB_STONE = "#e9e2d3"
+
+
+def _mb(pts):
+    return [(1057000.0 + x, 6304000.0 + y) for x, y in pts]
+
+
+MCB_LAGOON = _mb([(390.6, 388.3), (391.4, 389.1), (397.4, 389.7), (399.1, 390.7), (400.3, 390.7), (402.2, 389.6),
+                  (402.9, 388.0), (405.6, 384.5), (410.1, 381.5), (413.2, 380.3), (414.3, 378.7), (416.8, 374.1),
+                  (415.3, 372.8), (415.8, 370.3), (418.5, 368.2), (420.4, 363.3), (421.4, 361.8), (421.9, 359.4),
+                  (424.9, 355.9), (425.8, 351.4), (429.5, 343.1), (432.5, 338.9), (434.8, 338.8), (436.5, 337.9),
+                  (436.4, 335.9), (435.5, 335.2), (435.3, 334.2), (436.2, 331.7), (437.6, 330.4), (439.4, 326.9),
+                  (439.9, 321.9), (441.9, 317.2), (442.7, 313.2), (442.2, 312.2), (438.5, 310.7), (436.7, 311.1),
+                  (434.4, 316.5), (432.0, 318.3), (430.7, 318.4), (428.9, 320.1), (427.4, 325.9), (425.0, 329.4),
+                  (423.7, 329.9), (422.3, 329.2), (421.2, 329.9), (419.3, 336.9), (420.0, 339.3), (419.7, 340.7),
+                  (417.9, 342.2), (417.9, 343.9), (416.1, 347.2), (415.6, 352.9), (414.8, 355.2), (413.4, 356.7),
+                  (414.0, 358.4), (413.1, 361.6), (412.0, 362.3), (407.7, 361.5), (406.4, 362.0), (404.1, 364.7),
+                  (401.2, 365.3), (398.8, 368.0), (396.2, 372.8), (396.8, 374.3), (395.8, 376.5), (393.5, 377.9),
+                  (391.4, 382.0)])
+MCB_ISLANDS = [(_mb([(402.3, 376.2)])[0], 4.6, "gazebo"), (_mb([(433.2, 327.8)])[0], 2.4, "islet"),
+               (_mb([(434.8, 322.9)])[0], 2.0, "islet")]
+MCB_POOL = _mb([(373.2, 395.8), (376.9, 395.0), (378.9, 390.7), (382.1, 390.2), (383.3, 388.7), (385.2, 388.1),
+                (386.6, 380.1), (386.5, 376.9), (386.1, 376.0), (384.5, 375.4), (384.5, 373.8), (382.3, 372.0),
+                (376.2, 374.0), (375.7, 375.3), (373.8, 376.3), (372.8, 377.7), (372.3, 380.3), (370.6, 383.6),
+                (370.7, 386.5), (372.1, 389.2), (371.2, 391.8), (371.5, 393.4), (372.0, 394.9)])
+MCB_WATER = 6.55                        # the lagoon's surface (LiDAR returns off it 6.4-6.7)
+MCB_POOL_Z = 7.25                       # the pool by the rotunda (LiDAR 7.33)
+MCB_JACUZZI = (_mb([(429.4, 337.3)])[0], 2.3)
+MCB_BRIDGE = _mb([(388.0, 368.6), (422.0, 377.6)])
+MCB_GAZEBO_S = (_mb([(428.0, 316.5)])[0], 3.3)
+# Cabanas and pavilions: four corners (first edge along the front), wall
+# top, roof rise, storeys.
+MCB_CABANAS = [
+    (_mb([(425.7, 361.3), (431.1, 362.7), (429.1, 370.1), (423.8, 368.7)]), 3.0, 1.3, 1),   # OSM 495740942
+    (_mb([(438.3, 364.1), (443.6, 365.6), (441.3, 373.1), (436.1, 371.5)]), 3.0, 1.3, 1),   # OSM 495740941
+    (_mb([(401.6, 325.0), (408.9, 326.5), (407.1, 334.0), (399.7, 332.2)]), 3.6, 1.6, 1),   # BD TOPO 324296988
+    (_mb([(453.6, 279.7), (459.6, 281.2), (458.4, 285.8), (452.5, 284.3)]), 3.4, 1.4, 1),   # OSM 495740937
+    (_mb([(440.1, 276.2), (446.4, 277.7), (445.2, 282.7), (438.9, 281.2)]), 3.4, 1.4, 1),   # OSM 495740938
+    (_mb([(450.5, 309.8), (458.9, 311.9), (456.7, 320.7), (448.3, 318.6)]), 6.6, 2.0, 2),   # the belvedere, OSM 495740940
+]
+MCB_PERGOLA = (_mb([(459.3, 299.6)])[0], 10.0, 21.0)            # the beach restaurant's slatted pergola: centre, across, along
+MCB_ROSE = (_mb([(458.0, 256.0)])[0], 7.2)                       # the rose garden's round pergola
+# Where the resort's ground is laid (the hotel, roads and water come off).
+MCB_ZONE = _mb([(330.0, 442.0), (342.0, 430.0), (346.0, 401.0), (360.0, 388.0), (375.0, 366.0), (390.0, 350.0),
+                (398.0, 330.0), (408.0, 312.0), (420.0, 298.0), (428.0, 280.0), (430.0, 258.0), (432.0, 236.0),
+                (445.0, 226.0), (472.0, 230.0), (480.0, 246.0), (474.0, 266.0), (466.0, 300.0), (461.0, 330.0),
+                (456.0, 352.0), (450.0, 380.0), (446.0, 400.0), (444.0, 404.0), (436.0, 436.0), (426.0, 470.0),
+                (380.0, 462.0), (356.0, 456.0)])
+MCB_BEACH = _mb([(418.0, 371.0), (432.0, 376.0), (447.0, 380.0), (452.0, 352.0), (456.0, 324.0), (446.0, 320.0),
+                 (440.0, 330.0), (433.0, 341.0), (424.0, 356.0)])  # the sand east of the lagoon
+MCB_BOX = (1057318.0, 6304222.0, 1057484.0, 6304412.0)         # the 1 m ground grid
+MCB_PARASOLS = [(380.5, 402.4), (381.5, 397.1), (363.7, 393.3), (380.8, 392.9), (359.3, 392.4), (365.6, 390.0),
+                (367.6, 387.1), (363.4, 386.5), (452.5, 385.9), (366.7, 383.7), (416.7, 379.8), (369.7, 375.7),
+                (372.0, 373.6), (430.1, 371.4), (406.7, 370.2), (404.3, 370.6), (431.6, 362.7), (393.3, 358.9),
+                (411.2, 357.4)]
+MCB = None
+
+
+def mcb_setup():
+    F = Frame(None, MCB_O, MCB_U)
+    xy = lambda pts: orient(Polygon([F.xy(*p) for p in pts]), 1.0)
+    rect = lambda r: F.poly(*r)
+    pavs = [rect(r) for r in MCB_PAVS]
+    a, b = MCB_CHAMFER
+    wings = unary_union([rect(MCB_NWING), rect(MCB_EWING),
+                         xy([(a[0], MCB_NWING[2]), (MCB_EWING[1], MCB_NWING[2]), (MCB_EWING[1], b[1]), b, a])])
+    wings = orient(wings.difference(unary_union(pavs).buffer(0.01, join_style=2)).buffer(0), 1.0) \
+        if wings.geom_type == "Polygon" else wings
+    body = unary_union(pavs + [rect(MCB_NWING), rect(MCB_EWING),
+                               xy([(a[0], MCB_NWING[2]), (MCB_EWING[0] + 0.5, MCB_NWING[2]), (MCB_EWING[0] + 0.5, b[1]), b, a])])
+    low = xy(MCB_LOW).difference(body.buffer(0.02, join_style=2))
+    low = max(to_polys(low), key=lambda q: q.area)
+    c = F.xy(*MCB_ROT_C)
+    rot = Point(c).buffer(MCB_ROT_R + 0.3, 48)
+    lagoon = Polygon(MCB_LAGOON).buffer(0)
+    isl = unary_union([Point(p).buffer(r, 24) for p, r, _ in MCB_ISLANDS])
+    water = orient(lagoon.difference(isl), 1.0)
+    pool = orient(Polygon(MCB_POOL).buffer(0), 1.0)
+    return {"F": F, "pavs": pavs, "wings": wings, "body": orient(body, 1.0), "low": orient(low, 1.0),
+            "porch": rect(MCB_PORCH), "rot_c": c, "rot": rot, "lagoon": lagoon, "water": water, "islands": isl,
+            "pool": pool, "zone": Polygon(MCB_ZONE).buffer(0), "beach": Polygon(MCB_BEACH).buffer(0),
+            "cabanas": [orient(Polygon(c_[0]), 1.0) for c_ in MCB_CABANAS]}
+
+
+def mcb_ground(mnt):
+    """The lagoon and the pool sunk under their water; the islands, the
+    jacuzzi and the terraces keep the LiDAR's levels."""
+    if MCB is None:
+        return mnt
+    out = mnt.copy()
+    for g, z in ((MCB["lagoon"].difference(MCB["islands"]), MCB_WATER - 0.7), (MCB["pool"], MCB_POOL_Z - 0.8)):
+        mk = raster_mask(g)
+        out[mk] = np.fmin(out[mk], z)
+    # Under the islands, a flat planted mound a little over the water.
+    mk = raster_mask(MCB["islands"].buffer(-0.4))
+    out[mk] = np.fmax(np.fmin(out[mk], MCB_WATER + 0.9), MCB_WATER + 0.45)
+    return out
+
+
+def _mcb_edge_frames(poly):
+    """A Frame per edge of a CCW polygon (its outside on +t), with its length."""
+    pts = np.asarray(orient(poly, 1.0).exterior.coords)[:, :2]
+    out = []
+    for p0, p1 in zip(pts[:-1], pts[1:]):
+        d = p1 - p0
+        L = float(np.hypot(*d))
+        if L > 0.3:
+            out.append((p0, p1, L))
+    return out
+
+
+def _mcb_bays(a0, a1, pitch, margin):
+    n = max(1, int(round((a1 - a0 - 2 * margin) / pitch)))
+    if a1 - a0 < 2 * margin + 1.6:
+        return []
+    w = (a1 - a0 - 2 * margin) / n
+    return [a0 + margin + (k + 0.5) * w for k in range(n)]
+
+
+def mcb_facade(m, p0, p1, a0, a1, zb, z_top, kind, rnd, n, k_min=None):
+    """One straight run of façade (outside on the right of p0 -> p1),
+    from a0 to a1 along it, the ground at zb, up to z_top. kind: "pav",
+    "wing" or "upper" (a pavilion's storeys over a wing's roof)."""
+    Fe = Frame(m, p0, np.asarray(p1, float) - np.asarray(p0, float))
+    C = lambda h: np.array(hexrgb(h), float)
+    cream, pink, white = C(MCB_CREAM), C(MCB_PINK), C(MCB_WHITE)
+    f = "+t"
+    if a1 - a0 < 0.2:
+        return
+    pav = kind in ("pav", "upper")
+    z0 = zb - 0.4
+    if kind == "upper":
+        Fe.face_quad(f, 0.0, a0, a1, MCB_WING_EAVE - 0.3, z_top, cream)
+    else:
+        Fe.face_quad(f, 0.0, a0, a1, z0, min(MCB_BASE_TOP, z_top), pink)
+        Fe.face_quad(f, 0.0, a0, a1, MCB_BASE_TOP, z_top, cream)
+        # Rusticated base: deep joints every 85 cm.
+        zr = MCB_FL0 + 0.85 if zb > MCB_FL0 - 1.0 else zb + 0.85
+        while zr < MCB_BASE_TOP - 0.9:
+            Fe.face_quad(f, 0.0, a0, a1, zr - 0.035, zr + 0.035, pink * 0.78, out=0.012)
+            zr += 0.85
+        # The base's cornice and the balustrade over it.
+        Fe.slab(f, 0.0, a0 - 0.05, a1 + 0.05, MCB_BASE_TOP - 0.45, MCB_BASE_TOP, 0.42, white)
+        if pav:
+            Fe.balustrade(f, 0.5, a0 + 0.3, a1 - 0.3, MCB_BASE_TOP, white, h=0.95, depth=0.3, step=0.42)
+    # Quoins on the pavilions' corners.
+    if pav and a1 - a0 > 6:
+        zq = MCB_WING_EAVE - 0.3 if kind == "upper" else MCB_BASE_TOP
+        for q0, q1 in ((a0, a0 + 1.15), (a1 - 1.15, a1)):
+            Fe.slab(f, 0.0, q0, q1, zq, z_top - 0.9, 0.07, white * 0.98, sides=False)
+    # Cornice under the eaves.
+    Fe.slab(f, 0.0, a0 - 0.1, a1 + 0.1, z_top - 0.75, z_top - 0.45, 0.32, white)
+    Fe.slab(f, 0.0, a0 - 0.2, a1 + 0.2, z_top - 0.45, z_top, 0.62, white)
+    # Windows, bay by bay.
+    bays = _mcb_bays(a0, a1, 4.35 if pav else 3.6, 2.0 if pav else 0.9)
+    k_hi = int(round((z_top - MCB_FL0) / MCB_FH)) - 1
+    k_lo = int(math.floor((zb + 0.2 - MCB_FL0) / MCB_FH)) if k_min is None else k_min
+    if kind == "upper":
+        k_lo = int(round((MCB_WING_EAVE - MCB_FL0) / MCB_FH))
+    for k in range(k_lo, k_hi + 1):
+        fz = MCB_FL0 + k * MCB_FH
+        if fz < zb - 0.3:
+            continue
+        if k in (2, 5, 8, 11) and kind != "upper" or (kind == "upper" and k == 11):
+            Fe.slab(f, 0.0, a0, a1, fz - 0.05, fz + 0.2, 0.16, white)
+        for j, a in enumerate(bays):
+            cell = int(a * 3.1) % 97
+            if k < 0:
+                Fe.window(f, 0.0, a, 2.3, fz + 0.05, fz + 2.1, cell, k, frame=white, arch=True, dark=True, sill=False)
+            elif k == 0:
+                Fe.window(f, 0.0, a, 1.9, fz + 0.12, fz + 2.45, cell, k, frame=white, arch=True, sill=False)
+            elif k == 1:
+                Fe.window(f, 0.0, a, 1.25, fz + 0.85, fz + 2.35, cell, k, frame=white)
+            else:
+                w = 1.45 if pav else 1.35
+                arch = k % 3 == 2
+                top = fz + 2.62
+                Fe.window(f, 0.0, a, w, fz + 0.72, top - (w / 2 if arch else 0.0), cell, k, frame=white, arch=arch)
+                if arch and pav:
+                    # A little balcony under the arched windows.
+                    Fe.slab(f, 0.0, a - w / 2 - 0.45, a + w / 2 + 0.45, fz + 0.5, fz + 0.66, 0.55, white)
+                    Fe.balustrade(f, 0.55, a - w / 2 - 0.4, a + w / 2 + 0.4, fz + 0.66, white, h=0.85, depth=0.14,
+                                  step=0.32)
+            n["windows"] += 1
+
+
+def mcb_hotel(m, mntR, stats):
+    """The hotel: pavilions, wings, the courtyard range, the porch. Returns
+    its plan pieces for the building mask."""
+    if MCB is None:
+        return []
+    F = Frame(m, MCB_O, MCB_U)
+    rnd = rng_for(MCB_HOTEL)
+    C = lambda h: np.array(hexrgb(h), float)
+    cream, white, tile, copper, zinc = C(MCB_CREAM), C(MCB_WHITE), C(MCB_TILE), C(MCB_COPPER), C(MCB_ZINC)
+    n = {"windows": 0}
+    pavs, wings = MCB["pavs"], MCB["wings"]
+
+    def ground_along(p0, p1, a0, a1, out=1.5):
+        d = (np.asarray(p1) - np.asarray(p0)) / np.hypot(*(np.asarray(p1) - np.asarray(p0)))
+        nv = np.array([d[1], -d[0]])
+        aa = np.linspace(a0, a1, max(2, int((a1 - a0) / 1.5)))
+        q = np.asarray(p0)[None] + aa[:, None] * d[None] + out * nv[None]
+        z = mntR.sample(q[:, 0], q[:, 1])
+        z = z[np.isfinite(z)]
+        return float(np.min(z)) if len(z) else MCB_FL0
+
+    def runs(p0, p1, L, others):
+        """Pieces of the edge p0-p1 not against `others`, as (a0, a1)."""
+        ln = LineString([p0, p1])
+        rest = ln.difference(others.buffer(0.15, join_style=2)) if others is not None and not others.is_empty else ln
+        out = []
+        for g in getattr(rest, "geoms", [rest]):
+            if g.is_empty or g.length < 0.3:
+                continue
+            cs = np.asarray(g.coords)
+            pa = [ln.project(Point(c_)) for c_ in cs]
+            out.append((min(pa), max(pa)))
+        return out
+
+    allb = unary_union(pavs + [wings])
+    # Pavilions: their free faces full height, the faces against a wing
+    # above the wing's roof.
+    for i, pv in enumerate(pavs):
+        others = unary_union([q for j, q in enumerate(pavs) if j != i] + [wings])
+        for p0, p1, L in _mcb_edge_frames(pv):
+            for a0, a1 in runs(p0, p1, L, others):
+                zb = ground_along(p0, p1, a0, a1)
+                mcb_facade(m, p0, p1, a0, a1, min(zb, MCB_FL0 - 0.1), MCB_PAV_EAVE, "pav", rnd, n)
+            ln = LineString([p0, p1])
+            touch = ln.intersection(wings.buffer(0.15, join_style=2))
+            for g in getattr(touch, "geoms", [touch]):
+                if g.is_empty or g.length < 0.3:
+                    continue
+                pa = [ln.project(Point(c_)) for c_ in np.asarray(g.coords)]
+                mcb_facade(m, p0, p1, min(pa), max(pa), MCB_WING_EAVE, MCB_PAV_EAVE, "upper", rnd, n)
+        # The roof: low hips truncated round a square lantern.
+        sk = skeleton_roof(orient(pv.buffer(1.2, join_style=2), 1.0), MCB_PAV_EAVE - 0.2, 0.364,
+                           (MCB_PAV_TOP - MCB_PAV_EAVE + 0.2) / 0.364, dt=0.6)
+        if sk is not None:
+            v, zz, tri = sk
+            P = enu_fast(v[:, 0], v[:, 1], zz)
+            m.tri(P[tri[:, 0]], P[tri[:, 1]], P[tri[:, 2]], tile, ROOF_TILE)
+        # The eaves' soffit.
+        add_walls(m, orient(pv.buffer(1.2, join_style=2), 1.0), MCB_PAV_EAVE - 0.45, MCB_PAV_EAVE - 0.2,
+                  MCB_PAV_EAVE - 0.45, 100, white, PLAIN)
+        ring = orient(pv.buffer(1.2, join_style=2).difference(pv), 1.0)
+        tr = triangulate(ring)
+        if tr is not None:
+            v, tri = tr
+            P = enu_fast(v[:, 0], v[:, 1], np.full(len(v), MCB_PAV_EAVE - 0.45))
+            m.add(P, [0.0, 0.0, -1.0], C("#e2d6c4"), PLAIN, idx=tri[:, [0, 2, 1]])
+        ctr = pv.centroid
+        lant = orient(Point(ctr.x, ctr.y).buffer(2.75, cap_style=3).buffer(0), 1.0)
+        lant = shapely.affinity.rotate(lant, 14.3, origin=ctr)
+        add_walls(m, lant, MCB_PAV_TOP - 0.9, MCB_PAV_TOP + 0.35, MCB_PAV_TOP - 0.9, 100, cream, PLAIN)
+        add_roof(m, orient(lant.difference(lant.buffer(-0.45, join_style=2)), 1.0), MCB_PAV_TOP + 0.35, white, False)
+        add_roof(m, orient(lant.buffer(-0.45, join_style=2), 1.0), MCB_PAV_TOP - 0.4, C("#8b7f72"), False)
+    # Wings: every free edge full height.
+    for p0, p1, L in _mcb_edge_frames(wings):
+        for a0, a1 in runs(p0, p1, L, unary_union(pavs)):
+            zb = ground_along(p0, p1, a0, a1)
+            mcb_facade(m, p0, p1, a0, a1, min(zb, MCB_FL0 - 0.1), MCB_WING_EAVE, "wing", rnd, n)
+    # The mansard (green copper) with a dormer every bay, a zinc top.
+    wroof = orient(wings.buffer(0.35, join_style=2), 1.0)
+    sk = skeleton_roof(wroof, MCB_WING_EAVE, 1.6, (MCB_WING_TOP - MCB_WING_EAVE) / 1.6, dt=0.5)
+    if sk is not None:
+        v, zz, tri = sk
+        P = enu_fast(v[:, 0], v[:, 1], zz)
+        m.tri(P[tri[:, 0]], P[tri[:, 1]], P[tri[:, 2]], copper, PLAIN)
+    top = wroof.buffer(-(MCB_WING_TOP - MCB_WING_EAVE) / 1.6, join_style=2)
+    for q in to_polys(top):
+        add_roof(m, orient(q, 1.0), MCB_WING_TOP + 0.02, zinc, False)
+    for p0, p1, L in _mcb_edge_frames(wings):
+        for a0, a1 in runs(p0, p1, L, unary_union(pavs).buffer(1.5)):
+            Fe = Frame(m, p0, np.asarray(p1, float) - np.asarray(p0, float))
+            for a in _mcb_bays(a0, a1, 3.6, 0.9):
+                # The dormer's cheeks and roof, its window facing out.
+                zf, zt = MCB_WING_EAVE + 0.35, MCB_WING_EAVE + 2.55
+                Fe.box(a - 0.85, a + 0.85, -1.9, 0.0, zf, zt, copper * 0.92, top=False, sides="stST")
+                Fe.gable_roof(a - 0.95, a + 0.95, -1.9, 0.15, zt, 0.6, copper * 0.85, wall=cream, along="t", over=0.1)
+                Fe.window("+t", 0.0, a, 1.0, zf + 0.25, zt - 0.3, int(a * 3.1) % 97, 12, frame=white, sill=False)
+                n["windows"] += 1
+    # The courtyard range: two storeys of tall arched glazing under a
+    # green hipped roof.
+    low = MCB["low"]
+    for p0, p1, L in _mcb_edge_frames(low):
+        for a0, a1 in runs(p0, p1, L, allb):
+            Fe = Frame(m, p0, np.asarray(p1, float) - np.asarray(p0, float))
+            zb = ground_along(p0, p1, a0, a1, out=1.0)
+            Fe.face_quad("+t", 0.0, a0, a1, zb - 0.4, MCB_BASE_TOP, cream)
+            Fe.slab("+t", 0.0, a0 - 0.1, a1 + 0.1, MCB_BASE_TOP - 0.55, MCB_BASE_TOP, 0.4, white)
+            Fe.slab("+t", 0.0, a0, a1, zb - 0.4, zb + 0.45, 0.12, white * 0.95)
+            for a in _mcb_bays(a0, a1, 3.5, 0.6):
+                Fe.slab("+t", 0.0, a - 1.75, a - 1.35, zb + 0.45, MCB_BASE_TOP - 0.55, 0.2, white)
+                Fe.window("+t", 0.0, a, 2.35, zb + 0.5, MCB_BASE_TOP - 2.4, int(a * 3.1) % 97, 0, frame=white,
+                          arch=True, sill=False, band=0.16)
+                n["windows"] += 1
+    sk = skeleton_roof(orient(low.buffer(0.45, join_style=2), 1.0), MCB_BASE_TOP, 1.05,
+                       (MCB_LOW_TOP - MCB_BASE_TOP) / 1.05, dt=0.5)
+    if sk is not None:
+        v, zz, tri = sk
+        P = enu_fast(v[:, 0], v[:, 1], zz)
+        m.tri(P[tri[:, 0]], P[tri[:, 1]], P[tri[:, 2]], copper, PLAIN)
+    for q in to_polys(low.buffer(0.45 - (MCB_LOW_TOP - MCB_BASE_TOP) / 1.05, join_style=2)):
+        add_roof(m, orient(q, 1.0), MCB_LOW_TOP + 0.02, copper * 0.9, False)
+    # The porte-cochère: a glass roof on a white entablature and columns.
+    s0, s1, t0, t1 = MCB_PORCH
+    zg = MCB_FL0 - 0.1
+    ent0 = MCB_PORCH_TOP - 1.3
+    for s in np.linspace(s0 + 0.6, s1 - 0.6, 6):
+        F.column(s, t0 + 0.6, zg, ent0, 0.42, white)
+    for t in np.linspace(t0 + 0.6, t1 - 1.2, 3)[1:]:
+        F.column(s0 + 0.6, t, zg, ent0, 0.42, white)
+        F.column(s1 - 0.6, t, zg, ent0, 0.42, white)
+    F.box(s0, s1, t0, t0 + 1.2, ent0, MCB_PORCH_TOP, white, bottom=True)
+    F.box(s0, s0 + 1.2, t0, t1, ent0, MCB_PORCH_TOP, white, bottom=True)
+    F.box(s1 - 1.2, s1, t0, t1, ent0, MCB_PORCH_TOP, white, bottom=True)
+    F.box(s0 - 0.25, s1 + 0.25, t0 - 0.25, t1, MCB_PORCH_TOP, MCB_PORCH_TOP + 0.35, white, bottom=True)
+    F.box(s0 + 1.2, s1 - 1.2, t0 + 1.2, t1, MCB_PORCH_TOP - 0.25, MCB_PORCH_TOP - 0.1, C("#9fb7bf"), sides="", bottom=True)
+    for s in np.linspace(s0 + 1.2, s1 - 1.2, 9)[1:-1]:
+        F.box(s - 0.12, s + 0.12, t0 + 1.2, t1, MCB_PORCH_TOP - 0.55, MCB_PORCH_TOP - 0.1, white)
+    stats["mcb_windows"] = n["windows"]
+    return [MCB["body"], MCB["low"], MCB["porch"]]
+
+
+def mcb_rotunda(m, mntR, stats):
+    """The indoor pool's hall: a cream drum of tall arched windows between
+    white pilasters, a cornice, a shallow pale-green cone with white ribs
+    and a glass oculus."""
+    if MCB is None:
+        return None
+    c = MCB["rot_c"]
+    F = Frame(m, c, MCB_U)
+    C = lambda h: np.array(hexrgb(h), float)
+    cream, white = C(MCB_CREAM), C(MCB_WHITE)
+    R = MCB_ROT_R
+    zs = mntR.sample(c[0] + (R + 1.5) * np.cos(np.linspace(0, 6.28, 24)), c[1] + (R + 1.5) * np.sin(np.linspace(0, 6.28, 24)))
+    zb = float(np.nanmin(zs)) if np.isfinite(zs).any() else 8.0
+    N = 28
+    F.drum(0.0, 0.0, zb - 0.4, MCB_ROT_EAVE, R, cream, n=N * 2)
+    F.drum(0.0, 0.0, zb - 0.4, zb + 0.5, R + 0.15, white * 0.95, n=N * 2)
+    th = (np.arange(N) + 0.5) * 2 * math.pi / N
+    for k, a in enumerate(th):
+        # A window: its own little frame tangent to the drum.
+        p = np.array(c) + R * np.array([math.cos(a), math.sin(a)])
+        tang = np.array([-math.sin(a), math.cos(a)])
+        Fw = Frame(m, p - tang * 1.5, -tang)              # +t points outwards
+        if (np.dot(Fw.v, [math.cos(a), math.sin(a)])) < 0:
+            Fw = Frame(m, p + tang * 1.5, tang)
+        Fw.window("+t", 0.02, 1.5, 1.7, zb + 0.6, MCB_ROT_EAVE - 2.6, k, 0, frame=white, arch=True, sill=False)
+        a2 = a + math.pi / N
+        q = np.array(c) + (R + 0.05) * np.array([math.cos(a2), math.sin(a2)])
+        _box(m, q[0], q[1], (math.cos(a2), math.sin(a2)), 0.3, 0.75, zb + 0.5, MCB_ROT_EAVE - 0.6, white)
+    F.drum(0.0, 0.0, MCB_ROT_EAVE - 0.6, MCB_ROT_EAVE, R + 0.4, white, n=N * 2)
+    rim = Point(c).buffer(R + 0.4, 64).difference(Point(c).buffer(R, 64))
+    add_roof(m, orient(rim, 1.0), MCB_ROT_EAVE, white, False)
+    # The cone (a fan of quads from the cornice to the oculus).
+    r0, r1, z0, z1 = R + 0.2, 4.3, MCB_ROT_EAVE, MCB_ROT_EAVE + 2.05
+    ang = np.linspace(0, 2 * math.pi, 65)
+    pale = C("#b9c9c1")
+    for i in range(64):
+        A = [(r0 * math.cos(ang[i]), r0 * math.sin(ang[i]), z0), (r0 * math.cos(ang[i + 1]), r0 * math.sin(ang[i + 1]), z0),
+             (r1 * math.cos(ang[i + 1]), r1 * math.sin(ang[i + 1]), z1), (r1 * math.cos(ang[i]), r1 * math.sin(ang[i]), z1)]
+        xm = (ang[i] + ang[i + 1]) / 2
+        P = [enu_fast(c[0] + p_[0], c[1] + p_[1], p_[2]) for p_ in A]
+        _quad(m, *P, pale * (0.95 + 0.05 * math.cos(xm)), np.array([[math.cos(xm) * 0.17, math.sin(xm) * 0.17, 1.0]]))
+    for a in np.linspace(0, 2 * math.pi, 25)[:-1]:
+        # White ribs.
+        p0 = np.array(c) + (r0 - 0.1) * np.array([math.cos(a), math.sin(a)])
+        p1 = np.array(c) + r1 * np.array([math.cos(a), math.sin(a)])
+        Fr = Frame(m, p0, p1 - p0)
+        L = float(np.hypot(*(p1 - p0)))
+        Fr.quad((0.0, -0.12, z0 + 0.08), (L, -0.12, z1 + 0.08), (L, 0.12, z1 + 0.08), (0.0, 0.12, z0 + 0.08), white, (0, 0, 1))
+    F.drum(0.0, 0.0, z1 - 0.1, z1 + 0.35, r1 + 0.1, white, n=32)
+    F.dome(0.0, 0.0, z1 + 0.35, r1, 1.5, C("#4f7c94"), n=16, rings=4)
+    F.drum(0.0, 0.0, z1 + 1.8, z1 + 2.3, 0.5, white, n=8)
+    stats["mcb_rotunda"] = round(zb, 2)
+    return MCB["rot"]
+
+
+def mcb_water(m, stats):
+    """The lagoon, the pool and the jacuzzi: WATER style 3 (the viewer's
+    pool water). texCoord_0: metres from the edge, and 0 lagoon / 1 pool."""
+    def sheet(g, z, which):
+        n_ = 0
+        for q in to_polys(g):
+            tr = triangulate(orient(q, 1.0), area=1.5)
+            if tr is None:
+                continue
+            v, tri = tr
+            d = np.array([q.exterior.distance(Point(p)) if not q.interiors else q.boundary.distance(Point(p)) for p in v])
+            P = enu_fast(v[:, 0], v[:, 1], np.full(len(v), z))
+            uv = np.column_stack([d, np.full(len(v), float(which))])
+            m.add(P, [0.0, 0.0, 1.0], [70, 170, 170], WATER, uv=uv, idx=tri, style=3)
+            n_ += len(tri)
+        return n_
+    k = sheet(MCB["water"], MCB_WATER, 0) + sheet(MCB["pool"], MCB_POOL_Z, 1)
+    C = lambda h: np.array(hexrgb(h), float)
+    stone = C(MCB_STONE)
+    # The jacuzzi: a raised round bowl in the lagoon's south arm.
+    (jx, jy), jr = MCB_JACUZZI
+    Fj = Frame(m, (jx, jy), MCB_U)
+    Fj.drum(0.0, 0.0, MCB_WATER - 0.3, MCB_WATER + 0.42, jr + 0.35, stone, n=24)
+    rim = Point(jx, jy).buffer(jr + 0.35, 32).difference(Point(jx, jy).buffer(jr, 32))
+    add_roof(m, orient(rim, 1.0), MCB_WATER + 0.42, stone * 1.02, False)
+    k += sheet(Point(jx, jy).buffer(jr, 24), MCB_WATER + 0.32, 1)
+    stats["mcb_water_m2"] = round(MCB["water"].area + MCB["pool"].area)
+    return k
+
+
+def mcb_rims(m, mntR, stats):
+    """Stone copings round the lagoon and the pool: a white curb from under
+    the water up to the terrace beside it."""
+    C = lambda h: np.array(hexrgb(h), float)
+    stone, wall = C(MCB_STONE), C("#d9d1c1")
+    L_ = 0.0
+    for g, zw in ((MCB["water"], MCB_WATER), (MCB["pool"], MCB_POOL_Z)):
+        for q in to_polys(g):
+            for ring in [q.exterior] + list(q.interiors):
+                pts = np.asarray(ring.coords)[:, :2]
+                # Inside a hole (an island) the outside is the hole's inside.
+                for p0, p1 in zip(pts[:-1], pts[1:]):
+                    d = p1 - p0
+                    Lg = float(np.hypot(*d))
+                    if Lg < 0.05:
+                        continue
+                    u = d / Lg
+                    nv = np.array([u[1], -u[0]])
+                    mid = (p0 + p1) / 2
+                    if q.contains(Point(*(mid + nv * 0.3))):
+                        nv = -nv                                  # point out of the water
+                    zo = mntR.sample(np.array([mid[0] + nv[0] * 1.2]), np.array([mid[1] + nv[1] * 1.2]))[0]
+                    zo = float(zo) if np.isfinite(zo) else zw + 0.4
+                    zt = float(np.clip(zo + 0.06, zw + 0.18, zw + 2.5))
+                    a, b = p0, p1
+                    A = enu_fast(np.array([a[0], b[0], b[0], a[0]]), np.array([a[1], b[1], b[1], a[1]]),
+                                 np.array([zw - 0.6, zw - 0.6, zt, zt]))
+                    _quad(m, A[[0]], A[[1]], A[[2]], A[[3]], wall, np.array([[-nv[0], -nv[1], 0.0]]) @ np.eye(3))
+                    a2, b2 = a + nv * 0.45, b + nv * 0.45
+                    T = enu_fast(np.array([a[0], b[0], b2[0], a2[0]]), np.array([a[1], b[1], b2[1], a2[1]]), np.full(4, zt))
+                    _quad(m, T[[0]], T[[1]], T[[2]], T[[3]], stone, np.array([[0.0, 0.0, 1.0]]))
+                    L_ += Lg
+    stats["mcb_coping_m"] = round(L_)
+    return L_
+
+
+def mcb_bridge(m, stats):
+    """The white stone footbridge over the lagoon, a shallow hump with solid
+    parapets, and the gazebos: blue-tiled dome on the island, green roof at
+    the south end."""
+    C = lambda h: np.array(hexrgb(h), float)
+    stone, white = C("#efe8da"), C(MCB_WHITE)
+    p0, p1 = np.array(MCB_BRIDGE[0]), np.array(MCB_BRIDGE[1])
+    Fb = Frame(m, p0, p1 - p0)
+    L = float(np.hypot(*(p1 - p0)))
+    zd = lambda s: 7.25 + 0.55 * math.sin(math.pi * s / L)
+    k = max(4, int(L / 1.2))
+    for i in range(k):
+        a, b = L * i / k, L * (i + 1) / k
+        za, zb = zd(a), zd(b)
+        for t0, t1, zt in ((-1.25, 1.25, 0.0), (-1.25, -1.0, 0.95), (1.0, 1.25, 0.95)):
+            Fb.quad((a, t0, za + zt), (b, t0, zb + zt), (b, t1, zb + zt), (a, t1, za + zt), stone * (1.03 if zt else 1.0), (0, 0, 1))
+        for tt, sg in ((-1.25, -1), (1.25, 1)):
+            Fb.quad((a, tt, za - 0.45), (b, tt, zb - 0.45), (b, tt, zb + 0.95), (a, tt, za + 0.95), stone, (0, sg, 0))
+            Fb.quad((a, tt - sg * 0.25, za), (b, tt - sg * 0.25, zb), (b, tt - sg * 0.25, zb + 0.95),
+                    (a, tt - sg * 0.25, za + 0.95), stone * 0.95, (0, -sg, 0))
+        Fb.quad((a, -1.25, za - 0.45), (b, -1.25, zb - 0.45), (b, 1.25, zb - 0.45), (a, 1.25, za - 0.45), stone * 0.75, (0, 0, -1))
+    for s in (0.0, L):
+        for t in (-1.12, 1.12):
+            Fb.box(s - 0.25, s + 0.25, t - 0.25, t + 0.25, zd(s), zd(s) + 1.15, white)
+    # The island's gazebo: eight columns, an entablature, a blue dome.
+    (gx, gy), _, _ = MCB_ISLANDS[0]
+    Fg = Frame(m, (gx, gy), MCB_U)
+    zg = MCB_WATER + 0.9
+    Fg.drum(0.0, 0.0, zg - 0.3, zg + 0.25, 3.3, stone, n=16)
+    add_roof(m, orient(Point(gx, gy).buffer(3.3, 16), 1.0), zg + 0.25, stone, False)
+    for a in np.linspace(0, 2 * math.pi, 9)[:-1]:
+        Fg.column(2.85 * math.cos(a), 2.85 * math.sin(a), zg + 0.25, zg + 3.0, 0.17, white)
+    Fg.drum(0.0, 0.0, zg + 3.0, zg + 3.55, 3.15, white, n=16)
+    add_roof(m, orient(Point(gx, gy).buffer(3.15, 16), 1.0), zg + 3.55, white, False)
+    Fg.dome(0.0, 0.0, zg + 3.55, 3.0, 1.9, C("#2f6a9c"), n=16, rings=5)
+    Fg.drum(0.0, 0.0, zg + 5.4, zg + 5.75, 0.35, white, n=8)
+    _ball(m, gx, gy, zg + 5.95, 0.22, C("#c9a548"), None, 6)
+    # The south gazebo: square, four pairs of columns, a green pyramid roof.
+    (sx, sy), sr = MCB_GAZEBO_S
+    Fs = Frame(m, (sx, sy), MCB_U)
+    zs = 7.1
+    Fs.box(-sr, sr, -sr, sr, zs - 0.3, zs + 0.2, stone)
+    for cs in (-1, 1):
+        for ct in (-1, 1):
+            for o in (0.0, 0.55):
+                Fs.column(cs * (sr - 0.35 - o), ct * (sr - 0.35), zs + 0.2, zs + 3.0, 0.16, white)
+    Fs.box(-sr, sr, -sr, sr, zs + 3.0, zs + 3.5, white, bottom=True)
+    Fs.hip_roof(-sr, sr, -sr, sr, zs + 3.5, C(MCB_COPPER), overhang=0.35, pitch=30)
+    stats["mcb_bridge_m"] = round(L, 1)
+    return L
+
+
+def _mcb_quad_frame(m, pts):
+    p = np.asarray(pts, float)
+    w = float(np.hypot(*(p[1] - p[0])))
+    d = float(np.hypot(*(p[3] - p[0])))
+    F = Frame(m, p[0], p[1] - p[0])
+    # +t must point from the front edge into the building.
+    if np.dot(F.v, p[3] - p[0]) < 0:
+        F = Frame(m, p[1], p[0] - p[1])
+    return F, w, d
+
+
+def mcb_cabanas(m, mntR, stats):
+    """The tile-roofed cabanas (arched on three sides, open to the beach)
+    and the two-storey belvedere at the south end of the beach."""
+    C = lambda h: np.array(hexrgb(h), float)
+    cream, white, tile, dark = C(MCB_CREAM), C(MCB_WHITE), C(MCB_TILE), C("#3b332c")
+    for pts, wall_h, rise, storeys in MCB_CABANAS:
+        F, w, d = _mcb_quad_frame(m, pts)
+        c = np.mean(np.asarray(pts), 0)
+        z = float(np.nanmin(mntR.sample(np.asarray(pts)[:, 0], np.asarray(pts)[:, 1])))
+        z = z if np.isfinite(z) else 7.0
+        zt = z + wall_h
+        # Piers at the corners and between the arches, an entablature.
+        F.box(0, w, 0, d, z - 0.3, z + 0.12, white * 0.95)
+        narc = max(1, int(round(w / 2.6)))
+        pw = 0.55
+        for face, L_, cc in (("-t", w, 0.0), ("+t", w, d), ("-s", d, 0.0), ("+s", d, w)):
+            na = max(1, int(round(L_ / 2.6)))
+            span = (L_ - (na + 1) * pw) / na
+            for i in range(na + 1):
+                a0 = i * (pw + span)
+                if face[1] == "t":
+                    F.box(a0, a0 + pw, cc - 0.25, cc + 0.25, z + 0.12, zt - 0.5, cream)
+                else:
+                    F.box(cc - 0.25, cc + 0.25, a0, a0 + pw, z + 0.12, zt - 0.5, cream)
+            for i in range(na):
+                a = pw + i * (pw + span) + span / 2
+                spring = min(z + storeys * 0 + (wall_h if storeys == 1 else wall_h / 2) - 0.5 - span / 2, zt - 0.5 - span / 2)
+                # The spandrel over each arch, the arch ring.
+                sgn = 1.0 if face[0] == "+" else -1.0
+                F.arch_ring(face, cc + sgn * 0.25, a, span, spring, 0.06, 0.18, white, nseg=8)
+                F.face_quad(face, cc + sgn * 0.25, a - span / 2, a + span / 2, spring + span / 2, zt - 0.5, cream)
+                # Back of the arch (shade inside).
+                F.face_quad(face, cc - sgn * 0.4, a - span / 2, a + span / 2, z + 0.12, spring + span / 2, dark, out=0.0)
+        if storeys == 2:
+            zm = z + wall_h / 2
+            F.box(0, w, 0, d, zm - 0.3, zm + 0.15, white)
+            F.balustrade("-t", 0.0, 0.3, w - 0.3, zm + 0.15, white, h=0.95, depth=0.25)
+        F.box(-0.15, w + 0.15, -0.15, d + 0.15, zt - 0.5, zt, white, bottom=True)
+        F.box(0.4, w - 0.4, 0.4, d - 0.4, z + 0.1, zt - 0.5, dark * 1.4, top=False)
+        F.hip_roof(0.0, w, 0.0, d, zt, tile, overhang=0.55, pitch=24)
+    stats["mcb_cabanas"] = len(MCB_CABANAS)
+    return len(MCB_CABANAS)
+
+
+def mcb_pergolas(m, mntR, stats):
+    """The beach restaurant's white slatted pergola and the rose garden's
+    round pergola (columns on a ring, beams to the middle: the sunburst on
+    the photo)."""
+    C = lambda h: np.array(hexrgb(h), float)
+    white = C("#f4f2ec")
+    (px, py), wa, la = MCB_PERGOLA
+    F = Frame(m, (px, py), (MCB_U[1], -MCB_U[0]))         # s along the beach (south), t across
+    z = float(np.nanmedian(mntR.sample(np.array([px - 3, px, px + 3]), np.array([py - 6, py, py + 6]))))
+    z = z if np.isfinite(z) else 7.8
+    zt = z + 4.6
+    for s in np.linspace(-la / 2 + 0.3, la / 2 - 0.3, 7):
+        for t in (-wa / 2 + 0.3, wa / 2 - 0.3):
+            F.box(s - 0.14, s + 0.14, t - 0.14, t + 0.14, z, zt, white)
+        F.box(s - 0.1, s + 0.1, -wa / 2, wa / 2, zt, zt + 0.35, white)
+    for t in (-wa / 2 + 0.3, wa / 2 - 0.3):
+        F.box(-la / 2, la / 2, t - 0.12, t + 0.12, zt, zt + 0.4, white)
+    for s in np.arange(-la / 2 + 0.3, la / 2, 0.55):
+        F.box(s - 0.06, s + 0.06, -wa / 2 - 0.2, wa / 2 + 0.2, zt + 0.4, zt + 0.55, white * 0.98, bottom=True)
+    (rx, ry), R = MCB_ROSE
+    Fr = Frame(m, (rx, ry), MCB_U)
+    zr = float(np.nanmedian(mntR.sample(np.array([rx]), np.array([ry]))))
+    zr = zr if np.isfinite(zr) else 6.5
+    zt = zr + 3.2
+    for a in np.linspace(0, 2 * math.pi, 17)[:-1]:
+        Fr.column(R * math.cos(a), R * math.sin(a), zr, zt, 0.2, white)
+    Fr.drum(0.0, 0.0, zt, zt + 0.35, R + 0.2, white, n=32)
+    Fr.drum(0.0, 0.0, zt, zt + 0.35, R - 0.2, white, n=32)
+    add_roof(m, orient(Point(rx, ry).buffer(R + 0.2, 32).difference(Point(rx, ry).buffer(R - 0.2, 32)), 1.0), zt + 0.35,
+             white, False)
+    for a in np.linspace(0, 2 * math.pi, 33)[:-1]:
+        p0 = np.array([rx, ry]) + 1.6 * np.array([math.cos(a), math.sin(a)])
+        p1 = np.array([rx, ry]) + (R + 0.6) * np.array([math.cos(a), math.sin(a)])
+        Fb = Frame(m, p0, p1 - p0)
+        Fb.box(0.0, float(np.hypot(*(p1 - p0))), -0.07, 0.07, zt + 0.35, zt + 0.55, white, bottom=True)
+    Fr.drum(0.0, 0.0, zr - 0.2, zr + 0.45, 1.4, C(MCB_STONE), n=16)
+    add_roof(m, orient(Point(rx, ry).buffer(1.4, 16), 1.0), zr + 0.45, C("#7fb6c4"), False)
+    return 2
+
+
+def mcb_terraces(gm, mnt, mns, ortho_hi, gz, fps, stats):
+    """The ground round the lagoon, sorted from the 20 cm photo like the
+    parks: terracotta tiles, pale stone, sand (east of the lagoon), lawns
+    and beds; slabs on the LiDAR ground with the photo's colours."""
+    if MCB is None or ortho_hi is None:
+        return 0
+    mntR = Raster(mnt)
+    k_ = ortho_hi.size[0] / (X1 - X0)
+    blds = unary_union([p.buffer(0.2, join_style=2) for p in fps if p.intersects(MCB["zone"])] + [MCB["rot"]]
+                       + [q.buffer(0.3) for q in MCB["cabanas"]])
+    wet = unary_union([MCB["lagoon"].buffer(0.45), MCB["pool"].buffer(0.45),
+                       Point(MCB_JACUZZI[0]).buffer(MCB_JACUZZI[1] + 0.4)])
+    road = unary_union([LineString(p_).buffer(3.2) for t, p_, c in MCB["ways"]
+                        if t.get("highway") in ("service", "residential", "tertiary", "secondary") and not c
+                        and LineString(p_).intersects(MCB["zone"])] or [Polygon()])
+    g = MCB["zone"].difference(unary_union([blds, wet, road]))
+    g = g.union(MCB["islands"].buffer(-0.4))
+    R = PARK_RES
+    bx0, by0, bx1, by1 = [float(v) for v in g.bounds]
+    bx0, by0, bx1, by1 = math.floor(bx0) - 1, math.floor(by0) - 1, math.ceil(bx1) + 1, math.ceil(by1) + 1
+    nx, ny = int((bx1 - bx0) / R), int((by1 - by0) / R)
+    cx = bx0 + (np.arange(nx) + 0.5) * R
+    cy = by1 - (np.arange(ny) + 0.5) * R
+    CX, CY = np.meshgrid(cx, cy)
+    inside = contains_xy(g, CX, CY)
+    pa0, pb0 = int((bx0 - X0) * k_), int((Y1 - by1) * k_)
+    pa1, pb1 = int(math.ceil((bx1 - X0) * k_)) + 1, int(math.ceil((Y1 - by0) * k_)) + 1
+    ph = np.asarray(ortho_hi.crop((pa0, pb0, pa1, pb1))).astype(np.float32)
+    fi = (CX - X0) * k_ - pa0 - 0.5
+    fj = (Y1 - CY) * k_ - pb0 - 0.5
+    o = np.stack([ndimage.map_coordinates(ph[..., k], [fj, fi], order=1, mode="nearest") for k in range(3)], -1)
+    ri = np.clip(((Y1 - CY) / RES).astype(int), 0, mnt.shape[0] - 1)
+    ci = np.clip(((CX - X0) / RES).astype(int), 0, mnt.shape[1] - 1)
+    chm = np.nan_to_num(mns - mnt, nan=0.0)
+    h = chm[ri, ci]
+    exg = 2 * o[..., 1] - o[..., 0] - o[..., 2]
+    lum = o.mean(-1)
+    red = (o[..., 0] - o[..., 2] > 38) & (o[..., 0] - o[..., 1] > 18) & (lum > 70)
+    veg = (exg > 6) & (o[..., 1] >= o[..., 0]) & ~red
+    dark = (lum < 75) & ~red
+    pale = (lum > 120) & ~veg & ~red
+    beach = contains_xy(MCB["beach"], CX, CY)
+    # Classes: 1 lawn, 2 pale stone, 3 bed, 4 tiles, 5 sand.
+    cl = np.full(inside.shape, 2, np.int8)
+    cl[veg & (h < 0.35)] = 1
+    cl[veg & (h >= 0.35)] = 3
+    cl[red] = 4
+    unknown = dark | (h >= 2.5) | ~(veg | red | pale)
+    unknown &= ~red
+    known = inside & ~unknown
+    if known.any():
+        _, (ir, ic) = ndimage.distance_transform_edt(~known, return_indices=True)
+        cl = np.where(unknown, cl[ir, ic], cl)
+    cl[(cl == 2) & beach] = 5
+    vote = np.stack([ndimage.gaussian_filter((cl == c_).astype(np.float32), 3.0) for c_ in (1, 2, 3, 4, 5)])
+    cl = (np.argmax(vote, 0) + 1).astype(np.int8)
+    isl = contains_xy(MCB["islands"], CX, CY)
+    cl[isl] = 3
+    cl[~inside] = 0
+    gy_, gx_ = np.gradient(np.nan_to_num(mnt, nan=0.0), RES)
+    steep = np.hypot(gx_, gy_)[ri, ci] > 1.2
+    cl[steep & (cl != 3)] = 0
+
+    def vec(mk):
+        if mk.sum() * R * R < 1.0:
+            return Polygon()
+        q = _runs_to_poly(mk, bx0, by1, R).simplify(0.2)
+        q = q.buffer(0.25).buffer(-0.5).buffer(0.25)
+        q = unary_union([p_ for p_ in to_polys(q) if p_.area > 2.0] or [Polygon()])
+        return q.intersection(g)
+
+    def around(f, ref, k=0.65):
+        r_ = np.array(hexrgb(ref), np.float32)
+        v_ = f / np.maximum(np.median(f.reshape(-1, 3), 0), 1.0)[None, None]
+        return np.clip(r_[None, None] * np.clip(v_, 0.8, 1.25) ** k, 0, 255)
+
+    tile_c, _, _ = _park_colour(o, red & ~dark, 1.0 / R, hexrgb("#b9694a"), sat=1.0)
+    tile_c = around(tile_c, "#b8694b")
+    stone_c, _, _ = _park_colour(o, pale & ~beach, 2.0 / R, hexrgb("#e2d9c9"), sat=0.7, lum_to=214.0)
+    stone_c = np.clip(stone_c, 150, 240)
+    sand_c, _, _ = _park_colour(o, pale & beach, 2.0 / R, hexrgb("#e6dccb"), sat=0.8, lum_to=212.0)
+    sand_c = np.clip(sand_c, 150, 240)
+    lawn_c, _, _ = _park_colour(o, (cl == 1) & veg & ~dark, 1.5 / R, hexrgb(PARK_LAWN_C), sat=1.2)
+    lawn_c = around(lawn_c, PARK_LAWN_C)
+    bed_c, _, _ = _park_colour(o, (cl == 3) & veg & ~dark, 1.5 / R, hexrgb(PARK_BED_C), sat=1.2)
+    bed_c = around(bed_c, PARK_BED_C)
+    cnt = {}
+    done = []
+    for c_, sty, cf, key in ((4, PARK_PAVED, tile_c, "tiles"), (2, PARK_PAVED, stone_c, "stone"), (5, PARK_PATH, sand_c, "sand"),
+                             (1, PARK_LAWN, lawn_c, "lawn"), (3, PARK_BED, bed_c, "bed")):
+        poly = vec(cl == c_)
+        if done:
+            try:
+                poly = shapely.difference(poly, unary_union(done), grid_size=0.01)
+            except Exception:          # noqa: BLE001 (GEOS on raster outlines)
+                poly = poly.buffer(0).difference(unary_union(done).buffer(0.01))
+        if poly.is_empty:
+            continue
+        # (gz None: over the 1 m grid the LiDAR itself is the ground; the 3 m
+        # grid's averages would lift the low walk by the sea wall)
+        cnt[key] = round(_park_slab(gm, poly, mntR, None, sty, cf, bx0, by1, R, lift=0.12, area=2.0))
+        done.append(poly)
+    MCB["slabs"] = unary_union(done) if done else Polygon()
+    stats["mcb_ground_m2"] = cnt
+    return sum(cnt.values())
+
+
+def mcb_parasols(m, mntR, stats):
+    """Parasols with a pair of loungers: where the photo shows them on the
+    terraces, and in rows over the beach east of the lagoon."""
+    rnd = rng_for("mcb-parasols")
+    pts = [(_mb([p])[0]) for p in MCB_PARASOLS]
+    beach = MCB["beach"]
+    bx0, by0, bx1, by1 = beach.bounds
+    F = Frame(None, MCB_O, MCB_U)
+    keep_out = unary_union([MCB["lagoon"].buffer(1.6)] + [q.buffer(1.8) for q in MCB["cabanas"]])
+    # Rows along the beach, 3.3 m apart, staggered.
+    for i, s in enumerate(np.arange(-40, 160, 3.3)):
+        for t in np.arange(-120, 120, 3.6):
+            p = F.xy(s + (1.6 if i % 2 else 0.0), t)
+            q = Point(p)
+            if not beach.contains(q) or keep_out.contains(q):
+                continue
+            if any(math.hypot(p[0] - a, p[1] - b) < 2.4 for a, b in pts):
+                continue
+            pts.append((float(p[0]), float(p[1])))
+    n_ = 0
+    for x, y in pts:
+        z = float(mntR.sample(np.array([x]), np.array([y]))[0])
+        if not np.isfinite(z) or MCB["water"].buffer(0.8).contains(Point(x, y)):
+            continue
+        ax = (MCB_U[1], -MCB_U[0]) if beach.contains(Point(x, y)) else (rnd.uniform(-1, 1), rnd.uniform(-1, 1))
+        _lv_parasol(m, x, y, z + 0.07, "#f5f3ee", "#f4f3ef", rnd, ax)
+        n_ += 1
+    stats["mcb_parasols"] = n_
+    return n_
+
+
+def mcb_trees(tm, mns, mnt, ortho, fps, stats):
+    """Palms, umbrella pines and cypresses where the LiDAR has crowns in the
+    resort (the generic trees() leaves the zone to this)."""
+    zone = MCB["zone"].difference(unary_union([p.buffer(0.5) for p in fps if p.intersects(MCB["zone"])] + [MCB["rot"]]))
+    x0, y0, x1, y1 = zone.bounds
+    c0, c1 = int((x0 - X0) / RES), int((x1 - X0) / RES) + 1
+    r0, r1 = int((Y1 - y1) / RES), int((Y1 - y0) / RES) + 1
+    chm = np.nan_to_num(mns[r0:r1, c0:c1] - mnt[r0:r1, c0:c1], nan=0.0)
+    o = ortho[r0:r1, c0:c1].astype(np.float32)
+    exg = 2 * o[..., 1] - o[..., 0] - o[..., 2]
+    rr, cc = np.mgrid[r0:r1, c0:c1]
+    xx, yy = cell_xy(rr, cc)
+    inz = contains_xy(zone, xx, yy)
+    veg = (chm > 2.5) & inz & ((exg > 6) | (o.mean(-1) < 70)) & ~contains_xy(MCB["water"], xx, yy)
+    sm = ndimage.gaussian_filter(np.where(veg, chm, 0), 1.5)
+    mx = ndimage.maximum_filter(sm, size=9)
+    peaks = np.argwhere((sm == mx) & veg & (sm > 2.5))
+    rnd = rng_for("mcb-trees")
+    n_ = {"palm": 0, "pine": 0, "cypress": 0, "broad": 0}
+    for r, c in peaks:
+        h = float(min(chm[max(0, r - 2):r + 3, max(0, c - 2):c + 3].max(), 22.0))
+        win = veg[max(0, r - 10):r + 11, max(0, c - 10):c + 11]
+        rad = float(np.clip(math.sqrt(win.sum() * RES * RES / math.pi), 1.2, 7.0))
+        x, y = cell_xy(r + r0, c + c0)
+        z = float(mnt[r + r0, c + c0]) if np.isfinite(mnt[r + r0, c + c0]) else MCB_WATER + 0.5
+        if h > 12 and rad > 4.2:
+            kind = "pine"
+        elif rad < 1.7 and h > 6:
+            kind = "cypress"
+        elif h < 16 and rad < 4.0:
+            kind = "palm"
+        else:
+            kind = "broad"
+        add_tree(tm, x, y, z, h, rad * (0.8 if kind == "palm" else 0.9), kind, rnd)
+        n_[kind] += 1
+    stats["mcb_trees"] = n_
+    return sum(n_.values())
+
+
+def mcb_seawall(m, mnt, stats):
+    """Along the sea the beach stands 5 m over the low walk: a pale stone
+    wall where the LiDAR ground drops, with a white coping."""
+    C = lambda h: np.array(hexrgb(h), float)
+    stone, white = C("#d8cfbe"), C(MCB_WHITE)
+    pts = []
+    for y in np.arange(6304318.0, 6304400.0, 1.0):
+        r = int((Y1 - y) / RES)
+        cs = np.arange(int((1057425 - X0) / RES), int((1057475 - X0) / RES))
+        z = mnt[r, cs]
+        top = np.nanmedian(z[:8])
+        idx = np.nonzero((z < top - 2.0) & np.isfinite(z))[0]
+        if not len(idx) or top < 5.5:
+            continue
+        x = X0 + (cs[idx[0]] + 0.5) * RES
+        low = float(np.nanmedian(z[idx[0] + 4:idx[0] + 10])) if idx[0] + 10 < len(z) else 1.5
+        pts.append((x, y, float(top), low))
+    if len(pts) < 5:
+        return 0
+    P = np.array(pts)
+    P[:, 0] = ndimage.median_filter(P[:, 0], 5)
+    L_ = 0.0
+    for a, b in zip(P[:-1], P[1:]):
+        A = enu_fast(np.array([a[0], b[0], b[0], a[0]]), np.array([a[1], b[1], b[1], a[1]]),
+                     np.array([min(a[3], 2.0) - 0.4, min(b[3], 2.0) - 0.4, b[2] + 0.55, a[2] + 0.55]))
+        _quad(m, A[[0]], A[[1]], A[[2]], A[[3]], stone, np.array([[1.0, 0.0, 0.0]]) @ np.eye(3))
+        T = enu_fast(np.array([a[0], b[0], b[0] - 0.4, a[0] - 0.4]), np.array([a[1], b[1], b[1], a[1]]),
+                     np.array([a[2] + 0.55, b[2] + 0.55, b[2] + 0.55, a[2] + 0.55]))
+        _quad(m, T[[0]], T[[1]], T[[2]], T[[3]], white, np.array([[0.0, 0.0, 1.0]]))
+        Bk = enu_fast(np.array([a[0] - 0.4, b[0] - 0.4, b[0] - 0.4, a[0] - 0.4]), np.array([a[1], b[1], b[1], a[1]]),
+                      np.array([a[2] - 0.2, b[2] - 0.2, b[2] + 0.55, a[2] + 0.55]))
+        _quad(m, Bk[[0]], Bk[[1]], Bk[[2]], Bk[[3]], white * 0.95, np.array([[-1.0, 0.0, 0.0]]))
+        L_ += float(np.hypot(b[0] - a[0], b[1] - a[1]))
+    stats["mcb_seawall_m"] = round(L_)
+    return L_
+
+
+def mcb_resort(gm, bm, tm, mnt, mns, ortho, ortho_hi, gz, fps, stats):
+    if MCB is None:
+        return 0
+    mntR = Raster(mnt)
+    mcb_water(bm, stats)
+    mcb_rims(bm, mntR, stats)
+    mcb_bridge(bm, stats)
+    mcb_cabanas(bm, mntR, stats)
+    mcb_pergolas(bm, mntR, stats)
+    mcb_seawall(bm, mnt, stats)
+    mcb_terraces(gm, mnt, mns, ortho_hi, gz, fps, stats)
+    mcb_parasols(bm, mntR, stats)
+    return mcb_trees(tm, mns, mnt, ortho, fps, stats)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--fetch", action="store_true", help="download the inputs first")
@@ -18669,6 +19566,11 @@ def main():
     if JG is not None:
         # A 1 m ground grid under the Japanese Garden: the ponds' banks and the hills.
         DETAIL_ZONES.append(JG_BOX)
+    global MCB
+    MCB = mcb_setup()
+    MCB["ways"] = ways
+    # A 1 m ground grid under the Monte-Carlo Bay's lagoon and terraces.
+    DETAIL_ZONES.append(MCB_BOX)
     mnt_f = np.where(sea, np.nan, mnt)
     global TUNNEL
     TUNNEL = load_tunnel()
@@ -18796,8 +19698,8 @@ def main():
     canopy = ((chm > 2.5) & ~bgrow).astype(np.float32)
     canopy = ndimage.zoom(canopy, 0.5, order=1)
     print("Fontvieille podiums…", podium_setup(ways, mnt_f))
-    gm, gz = ground_mesh(jg_ground(larvotto_ground(peche_ground(yc_ground(solarium_ground(wq_ground(heliport_ground(
-        podium_ground(mnt_ground)))))))), sea)
+    gm, gz = ground_mesh(mcb_ground(jg_ground(larvotto_ground(peche_ground(yc_ground(solarium_ground(wq_ground(heliport_ground(
+        podium_ground(mnt_ground))))))))), sea)
     print("podium walls…", podium_walls(gm, bm, stats), "m")
     print("heliport…", heliport(gm, bm, ortho_hi, stats), "triangles of apron and paint")
     print("west quays…", wq_build(gm, bm, sea, stats), "m of quay wall")
@@ -18845,6 +19747,11 @@ def main():
                                                  order=1, mode="nearest")
     print("Japanese Garden…", jardin_japonais(gm, bm, tm, mns, mnt_f, gz_fn, ways, stats), {k: v for k, v in stats.items() if k.startswith("jg_")})
     print("parks…", parks(gm, bm, ways, pts, mnt_f, mns, ortho_hi, gz, fps, stats), "parks and gardens")
+    print("Monte-Carlo Bay…", mcb_resort(gm, bm, tm, mnt_f, mns, ortho, ortho_hi, gz, fps, stats), "trees,",
+          {k: v for k, v in stats.items() if k.startswith("mcb_")})
+    if MCB is not None and PARKS is not None and not MCB.get("slabs", Polygon()).is_empty:
+        # (the map under the resort's slabs is plain grey too: they carry the colour)
+        PARKS["slabs"] = unary_union([PARKS["slabs"], MCB["slabs"]])
     jpg = paint_ground(ways, mnt_f, ndimage.zoom(wq_sea_paint(sea).astype(np.float32), 0.5, order=1),
                        ndimage.zoom(bmask.astype(np.float32), 0.5, order=1), canopy, ortho,
                        sun_shadows(harbour_shadow_surface(mns, mnt_f, bgrow), sea), roofs=(ortho_hi, photo["polys"] if photo else None))

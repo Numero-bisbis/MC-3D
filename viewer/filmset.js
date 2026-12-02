@@ -991,6 +991,50 @@
           material.normalEC = -normalize(czm_lightDirectionEC);
           material.occlusion = 0.0;
           material.emissive = wc * mix(1.0, 0.3, u_night);
+        } else if (kind < 8.5 && a255 - kind * 16.0 > 2.5 && a255 - kind * 16.0 < 3.5) {
+          // Pool water (build_filmset.py mcb_water: the Monte-Carlo Bay's
+          // lagoon, pool and jacuzzi). texCoord_0.x: metres from the edge,
+          // .y: 0 the sand-bottomed lagoon (turquoise going pale over the
+          // shallows at its rim), 1 a tiled pool (clearer blue). Light
+          // caustics dance on the bottom, small ripples, the sky's soft
+          // reflection, sun glints.
+          float sc = length(czm_model[0].xyz);
+          vec3 p = fsInput.attributes.positionMC;
+          vec2 wp = p.xz * sc;
+          float t = u_time;
+          float px = length(fwidth(wp));
+          vec2 uv = fsInput.attributes.texCoord_0;
+          vec3 vEC = normalize(-fsInput.attributes.positionEC);
+          vec2 g = vec2(0.0);
+          g += vec2(0.8, 0.6) * cos(dot(wp, vec2(0.8, 0.6)) * 2.1 + t * 1.4);
+          g += vec2(-0.6, 0.8) * cos(dot(wp, vec2(-0.6, 0.8)) * 3.3 + t * 1.9);
+          g += vec2(0.1, -1.0) * 0.5 * cos(dot(wp, vec2(0.1, -1.0)) * 6.1 + t * 2.6);
+          vec3 nMC = normalize(vec3(0.025 * g.x, 1.0, 0.025 * g.y));
+          vec3 nEC = normalize(czm_normal * nMC);
+          float cosv = clamp(dot(nEC, vEC), 0.0, 1.0);
+          float fres = 0.02 + 0.98 * pow(1.0 - cosv, 5.0);
+          float shallow = 1.0 - smoothstep(0.2, 3.5, uv.x);
+          vec3 deep = uv.y > 0.5 ? vec3(0.030, 0.230, 0.330) : vec3(0.022, 0.200, 0.185);
+          vec3 rim = uv.y > 0.5 ? vec3(0.140, 0.420, 0.500) : vec3(0.230, 0.420, 0.360);
+          vec3 wc = mix(deep, rim, shallow * 0.8);
+          // Caustics: the bright mesh of light on the bottom, near only.
+          float near = 1.0 - smoothstep(0.03, 0.2, px);
+          if (near > 0.0) {
+            vec2 q = wp * 0.9 + vec2(t * 0.12, t * 0.08);
+            float c1 = abs(sin(q.x * 2.3 + sin(q.y * 1.7 + t * 0.7) * 1.4));
+            float c2 = abs(sin(q.y * 2.1 + sin(q.x * 1.9 - t * 0.6) * 1.3));
+            float ca = pow(1.0 - min(c1, c2), 6.0);
+            wc += vec3(0.10, 0.16, 0.15) * ca * near * (0.6 + 0.4 * shallow);
+          }
+          wc = mix(wc, vec3(0.18, 0.26, 0.30), fres * 0.55);
+          vec3 rEC = reflect(-vEC, nEC);
+          wc += vec3(1.0, 0.94, 0.82) * pow(max(dot(rEC, czm_lightDirectionEC), 0.0), 260.0) * 0.9;
+          material.diffuse = vec3(0.0);
+          material.specular = vec3(0.0);
+          material.roughness = 1.0;
+          material.normalEC = -normalize(czm_lightDirectionEC);
+          material.occlusion = 0.0;
+          material.emissive = wc * mix(1.0, 0.35, u_night) + vec3(0.0, 0.05, 0.07) * u_night;
         } else if (kind < 8.5) {        // sea: moving ripples and sun glints
           vec3 p = fsInput.attributes.positionMC;
           float t = u_time;
