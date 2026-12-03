@@ -1,0 +1,110 @@
+{
+"Business_Female_01": {
+"walk": 0.926,
+"walk2": 1.322
+},
+"Business_Female_02": {
+"walk": 0.926,
+"walk2": 1.322
+},
+"Business_Female_03": {
+"walk": 0.926,
+"walk2": 1.322
+},
+"Business_Male_01": {
+"walk": 0.693,
+"walk2": 1.348
+},
+"Business_Male_02": {
+"walk": 0.693,
+"walk2": 1.348
+},
+"Business_Male_04": {
+"walk": 0.693,
+"walk2": 1.348
+},
+"Business_Male_06": {
+"walk": 0.693,
+"walk2": 1.348
+},
+"Business_Male_07": {
+"walk": 0.693,
+"walk2": 1.348
+},
+"Female_Adult_02": {
+"walk": 0.926,
+"walk2": 1.322
+},
+"Female_Adult_03": {
+"walk": 0.926,
+"walk2": 1.322
+},
+"Female_Adult_05": {
+"walk": 0.926,
+"walk2": 1.322
+},
+"Female_Adult_08": {
+"walk": 0.926,
+"walk2": 1.322
+},
+"Female_Adult_09": {
+"walk": 0.926,
+"walk2": 1.322
+},
+"Female_Adult_14": {
+"walk": 0.926,
+"walk2": 1.322
+},
+"Female_Adult_17": {
+"walk": 0.926,
+"walk2": 1.322
+},
+"Female_Party_01": {
+"walk": 0.926,
+"walk2": 1.322
+},
+"Female_Party_02": {
+"walk": 0.926,
+"walk2": 1.322
+},
+"Male_Adult_03": {
+"walk": 0.693,
+"walk2": 1.348
+},
+"Male_Adult_04": {
+"walk": 0.693,
+"walk2": 1.348
+},
+"Male_Adult_08": {
+"walk": 0.693,
+"walk2": 1.348
+},
+"Male_Adult_13": {
+"walk": 0.693,
+"walk2": 1.348
+},
+"Male_Adult_14": {
+"walk": 0.693,
+"walk2": 1.348
+},
+"Male_Adult_16": {
+"walk": 0.693,
+"walk2": 1.348
+},
+"Pilot_Female_01": {
+"walk": 0.926,
+"walk2": 1.322
+},
+"Pilot_Male_01": {
+"walk": 0.693,
+"walk2": 1.348
+},
+"Pilot_Male_03": {
+"walk": 0.693,
+"walk2": 1.348
+},
+"Sports_Male_04": {
+"walk": 0.693,
+"walk2": 1.348
+}
+}
