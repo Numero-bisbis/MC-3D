@@ -4670,6 +4670,14 @@ QA_WALK = "#8f6658"                    # the walk under the pines: red-brown asp
 QA_WALK_W = 6.0                        # m, from the boulevard's pavement edge
 QA_DECK = "#e3ddd0"                    # the pool deck: pale stone
 QA_STONE, QA_COPING, QA_FACE = "#e2dbcb", "#efe9dc", "#cfc6b3"
+QA_ESP_Z = 4.1                         # m NGF: the esplanade north of the pool (2021 LiDAR between the tents)
+# The Tabac terrace at the esplanade's north tip, level with the boulevard
+# where it climbs to Sainte-Dévote (2021 LiDAR: 6.4-6.7 m, the esplanade
+# beside it 3.7-4.1 m). L93.
+QA_TABAC = [(1056070, 6303034), (1056088, 6303034), (1056096, 6303038), (1056104, 6303050),
+            (1056112, 6303054), (1056120, 6303057), (1056125, 6303062), (1056125, 6303085),
+            (1056070, 6303085)]
+QA_STEP_MIN = 0.25                     # m: a lower drop between the walk and the esplanade is a slope
 
 
 def quai_setup(ways, mnt, sea):
@@ -4722,9 +4730,30 @@ def quai_setup(ways, mnt, sea):
         terr = max(to_polys(unary_union([terr, closed_])), key=lambda q: q.area)
     terr = orient(terr.simplify(0.25), 1.0)
 
-    def zup(x, y):
+    # Two levels up here, not one (2021 LiDAR ground between the Grand
+    # Prix tents, Mapillary 2021-2026): the walk under the pines and the
+    # Tabac terrace at the north end follow the boulevard as it climbs to
+    # Sainte-Dévote (to 6.7 m), the esplanade itself stays flat at about
+    # 4.1 m over the Louis Chiron car park and the Prince's car museum,
+    # behind a stone balustrade on a retaining wall.
+    hi = terr.intersection(road.buffer(QA_WALK_W)).union(terr.intersection(Polygon(QA_TABAC)))
+    hi = unary_union([q for q in to_polys(hi) if q.area > 20])
+    hi_prep = shapely.prepared.prep(hi.buffer(1e-6)) if not hi.is_empty else None
+
+    def zup_road(x, y):
         d, j = kd.query(np.column_stack([np.atleast_1d(x), np.atleast_1d(y)]))
         return zs[j] + 0.14
+
+    def zup_low(x, y):
+        return np.minimum(zup_road(x, y), QA_ESP_Z)
+
+    def zup(x, y):
+        x, y = np.atleast_1d(x), np.atleast_1d(y)
+        zr = zup_road(x, y)
+        if hi_prep is None:
+            return zr
+        up = contains_xy(hi, x, y)
+        return np.where(up, zr, np.minimum(zr, QA_ESP_Z))
 
     # 50 cm masks: inside, and a 4 m band outside.
     ins = raster_mask(terr)
@@ -4800,7 +4829,8 @@ def quai_setup(ways, mnt, sea):
     walk = terr.intersection(road.buffer(QA_WALK_W))
     print(f"Quai Albert 1er: esplanade {terr.area:.0f} m2, retaining wall {sum(s.length for s in segs):.0f} m")
     return {"poly": terr, "zup": zup, "drop": drop_line, "low": lowR, "mask": ins, "walk": walk,
-            "segs": (a[drop], b[drop], out[drop]), "kd": kd, "on": np.nonzero(on)[0]}
+            "segs": (a[drop], b[drop], out[drop]), "kd": kd, "on": np.nonzero(on)[0],
+            "hi": hi, "zup_road": zup_road, "zup_low": zup_low}
 
 
 def _runs(mask):
@@ -4822,6 +4852,10 @@ def quai_ground(X, Y, Z):
     zu = QA["zup"](X[ins], Y[ins])
     Zm, Zs = Z.copy(), Z.copy()
     Zs[ins] = zu
+    # The mesh runs under both levels at the lower one: a 3 m ground
+    # triangle across the walk's retaining wall would ramp up out of the
+    # esplanade.
+    zu = QA["zup_low"](X[ins], Y[ins])
     if QA["drop"] is not None:
         d = shapely.distance(QA["drop"], shapely.points(X[ins], Y[ins]))
         lo = QA["low"].sample(X[ins], Y[ins])
@@ -4887,7 +4921,18 @@ def quai_albert(gm, m, tm, ways, pts, mntR, stats, fps=()):
     terr = QA["poly"]
     blds = unary_union([p for p in fps if p.intersects(terr)]) if fps else None
     slab = terr.difference(blds) if blds is not None and not blds.is_empty else terr
-    for pg in to_polys(slab):
+    # Each level on its own: one triangle across the walk's wall would
+    # make a ramp of it.
+    hi = QA.get("hi")
+    pieces = to_polys(slab)
+    if hi is not None and not hi.is_empty:
+        # Cut pieces carry slivers and near-duplicate points that send
+        # Triangle's refinement into an endless loop: open them by 0.1 m
+        # and simplify first.
+        pieces = [q for pc in to_polys(slab.intersection(hi)) + to_polys(slab.difference(hi))
+                  for q in to_polys(pc.buffer(0.1, join_style=2).buffer(-0.2, join_style=2)
+                                    .buffer(0.1, join_style=2).simplify(0.2))]
+    for pg in pieces:
         if pg.area < 2:
             continue
         tr = triangulate(orient(pg, 1.0), area=6)
@@ -4963,6 +5008,8 @@ def quai_albert(gm, m, tm, ways, pts, mntR, stats, fps=()):
         _quad(m, P(ai2, zc_a - 0.12), P(bi2, zc_b - 0.12), P(bi2, zc_b), P(ai2, zc_a), coping, -o3)
         stats["quai_wall_m"] = int(np.linalg.norm(b - a, axis=1).sum())
     stats["quai_steps"] = nst
+    stats["quai_walk_wall_m"] = quai_walk_wall(m, terr, hi)
+    stats["chiron_doors"] = quai_carpark_doors(m, pts)
     # Stone pines in square planters along the boulevard (OSM trees).
     rnd = np.random.default_rng(11)
     zone = terr.buffer(3.0)
@@ -4991,6 +5038,117 @@ def quai_albert(gm, m, tm, ways, pts, mntR, stats, fps=()):
         stats["trees"] += 1
     stats["quai_pines"] = len(trunk)
     return len(trunk)
+
+
+def quai_walk_wall(m, terr, hi):
+    """Where the walk under the pines climbs with the boulevard and the
+    esplanade stays flat (north of the start line, up to the Tabac): a
+    stone retaining wall from the esplanade up to the walk, with the
+    white balustrade on top (Mapillary 2021 1036626827160272,
+    544635863431910; 2022 517844609953686)."""
+    if hi is None or hi.is_empty:
+        return 0
+    inner = terr.buffer(-0.4)
+    edge = hi.boundary.intersection(inner)
+    if edge.is_empty:
+        return 0
+    A, B, O = [], [], []
+    for ln in getattr(edge, "geoms", [edge]):
+        if ln.geom_type != "LineString":
+            continue
+        c = np.asarray(ln.coords)[:, :2]
+        for p0, p1 in zip(c[:-1], c[1:]):
+            L = float(np.linalg.norm(p1 - p0))
+            n = max(1, int(math.ceil(L / 1.0)))
+            for k in range(n):
+                a = p0 + (p1 - p0) * k / n
+                b = p0 + (p1 - p0) * (k + 1) / n
+                u = (b - a) / (np.linalg.norm(b - a) + 1e-9)
+                o = np.array([u[1], -u[0]])
+                mid = (a + b) / 2
+                # Face the lower side (the esplanade).
+                if contains_xy(hi, mid[0] + o[0] * 0.6, mid[1] + o[1] * 0.6):
+                    o = -o
+                A.append(a); B.append(b); O.append(o)
+    if not A:
+        return 0
+    A, B, O = np.array(A), np.array(B), np.array(O)
+    za_hi, zb_hi = QA["zup_road"](A[:, 0], A[:, 1]), QA["zup_road"](B[:, 0], B[:, 1])
+    za_lo, zb_lo = QA["zup_low"](A[:, 0], A[:, 1]), QA["zup_low"](B[:, 0], B[:, 1])
+    keep = (np.maximum(za_hi - za_lo, zb_hi - zb_lo) > QA_STEP_MIN)
+    keep &= track_dist((A[:, 0] + B[:, 0]) / 2, (A[:, 1] + B[:, 1]) / 2) > TRACK_HALF + 1.0
+    if not keep.any():
+        return 0
+    A, B, O = A[keep], B[keep], O[keep]
+    za_hi, zb_hi, za_lo, zb_lo = za_hi[keep], zb_hi[keep], za_lo[keep], zb_lo[keep]
+    k = len(A)
+    face = np.array(hexrgb(QA_FACE))
+    o3 = np.column_stack([O, np.zeros(k)])
+    P = lambda p, z: enu_fast(p[:, 0], p[:, 1], z)
+    # Face flush with the edge, from just under the esplanade to the walk.
+    _quad(m, P(A, za_lo - 0.15), P(B, zb_lo - 0.15), P(B, zb_hi), P(A, za_hi), face, o3)
+    # A coping lip along the top.
+    cop = np.array(hexrgb(QA_COPING))
+    _quad(m, P(A + O * 0.08, za_hi - 0.12), P(B + O * 0.08, zb_hi - 0.12), P(B + O * 0.08, zb_hi), P(A + O * 0.08, za_hi), cop, o3)
+    _quad(m, P(A + O * 0.08, za_hi), P(B + O * 0.08, zb_hi), P(B, zb_hi), P(A, za_hi), cop, np.tile([0.0, 0.0, 1.0], (k, 1)))
+    # The balustrade stands just inside the walk's edge.
+    zt = np.minimum(za_hi, zb_hi)
+    balustrade(m, A - O * 0.25, B - O * 0.25, zt)
+    return int(np.linalg.norm(B - A, axis=1).sum())
+
+
+def quai_carpark_doors(m, pts):
+    """The Louis Chiron public car park (opened 2022, three levels under
+    the esplanade with the Prince's car museum) is entered from Route de
+    la Piscine through the esplanade's retaining wall: a dark opening
+    with a concrete lintel and the blue parking sign above, at each OSM
+    amenity=parking_entrance on the wall."""
+    a, b, out = QA["segs"]
+    if not len(a):
+        return 0
+    n = 0
+    for (x, y), t in pts:
+        if t.get("amenity") != "parking_entrance" or "Chiron" not in t.get("name", ""):
+            continue
+        mid = (a + b) / 2
+        d = np.hypot(mid[:, 0] - x, mid[:, 1] - y)
+        i = int(np.argmin(d))
+        if d[i] > 8.0:
+            continue
+        # The straight run of wall the door sits in: neighbours facing the same way.
+        o = out[i]
+        same = (out @ o > 0.95) & (d < 9.0)
+        idx = np.nonzero(same)[0]
+        if not len(idx):
+            continue
+        u = np.array([-o[1], o[0]])
+        proj = np.concatenate([(a[idx] - mid[i]) @ u, (b[idx] - mid[i]) @ u])
+        lo_t, hi_t = float(proj.min()), float(proj.max())
+        w = float(np.clip(hi_t - lo_t - 0.6, 3.5, 6.0))
+        c = mid[i] + u * float(np.clip((np.array([x, y]) - mid[i]) @ u, lo_t + w / 2 + 0.3, hi_t - w / 2 - 0.3))
+        zq = QA["low"].sample(np.array([c[0] + o[0] * 2.0]), np.array([c[1] + o[1] * 2.0]))
+        zq = float(zq[0]) if np.isfinite(zq[0]) else float(QA["zup"](c[0], c[1])[0]) - 2.3
+        ztop = float(QA["zup"](c[0], c[1])[0])
+        # Under the esplanade's slab (the south entrance's ramp dips below
+        # the quay; here the opening starts at the quay).
+        hd = min(2.6, ztop - zq - 0.3)
+        if hd < 1.6:
+            continue
+        cc = c + o * 0.05
+        dark, conc, blue, white = (np.array(hexrgb(h)) for h in ("#1c1d20", "#b9b3a7", "#1f5fb0", "#f4f4f4"))
+        _box(m, cc[0], cc[1], u, w, 0.06, zq - 0.05, zq + hd, dark, top=False)
+        # Concrete jambs and lintel.
+        for sgn in (-1, 1):
+            p = cc + u * sgn * (w / 2 + 0.15)
+            _box(m, p[0], p[1], u, 0.3, 0.16, zq - 0.05, zq + hd + 0.45, conc)
+        _box(m, cc[0], cc[1], u, w + 0.6, 0.16, zq + hd, zq + hd + 0.45, conc)
+        # The blue "P" sign beside the opening.
+        p = cc + u * (w / 2 + 0.9) + o * 0.05
+        _box(m, p[0], p[1], u, 0.8, 0.06, zq + hd - 0.6, zq + hd + 0.2, blue)
+        p2 = p + o * 0.04
+        _box(m, p2[0], p2[1], u, 0.3, 0.02, zq + hd - 0.45, zq + hd + 0.05, white)
+        n += 1
+    return n
 
 
 QA_PINE_STEP = 11.0      # m between the pines along the boulevard (median OSM gap, street photos)
