@@ -5091,7 +5091,7 @@ def milano_terrace(mnt_raw, sea):
     area, which quai_setup() lays flat at the boulevard's level."""
     sel = raster_mask(box(*MILANO_TERRACE_BOX))
     raw_ = np.nan_to_num(mnt_raw, nan=-99)
-    t_ = sel & ~sea & (raw_ > MILANO_ROAD_Z + 0.9) & (raw_ < 4.4) \
+    t_ = sel & ~sea & (raw_ > MILANO_ROAD_Z + 0.3) & (raw_ < 4.4) \
         & ~raster_mask(Polygon(MILANO_CAFE_PLAN).buffer(0.3))
     t_ = ndimage.binary_opening(t_, iterations=1)
     lab, n = ndimage.label(t_)
@@ -5311,9 +5311,13 @@ def milano(gm, m, tm, stats):
         v, tri = tr
         z = zR.sample(v[:, 0], v[:, 1])
         z = np.where(np.isfinite(z), z, 3.0)
+        # Red-brown asphalt like the esplanade's (the roads are their own
+        # meshes on top; the ground map here was the photo's pale smear).
         P = enu_fast(v[:, 0], v[:, 1], z)
-        uv = np.column_stack([(v[:, 0] - X0) / (X1 - X0), (Y1 - v[:, 1]) / (Y1 - Y0)])
-        gm.add(P, [0.0, 0.0, 1.0], [255, 255, 255], GROUND, uv=uv, idx=tri)
+        col = np.array(hexrgb(QA_ASPHALT), float)
+        a_, b_, c_ = P[tri[:, 0]], P[tri[:, 1]], P[tri[:, 2]]
+        fl = np.cross(b_ - a_, c_ - a_)[:, 2] < 0            # (wound to face up)
+        m.tri(a_, np.where(fl[:, None], c_, b_), np.where(fl[:, None], b_, c_), col, PLAIN)
         n_tri += len(tri)
     stats["milano_slab_tris"] = int(n_tri)
     w = MILANO["walls"]
@@ -5357,18 +5361,31 @@ def milano(gm, m, tm, stats):
         if tall.any():
             n_b = balustrade(m, (a - out * 0.12)[tall], (b - out * 0.12)[tall], zi[tall] + 0.02)
             stats["milano_balustrade_m"] = int(n_b)
-            # The red brick pavement along the top of the wall, a kerb
-            # above the slab, from the balustrade to 2.9 m in.
-            t_ = tall
-            pa, pb = (a - out * 0.3)[t_], (b - out * 0.3)[t_]
-            qa_, qb_ = (a - out * 2.9)[t_], (b - out * 2.9)[t_]
-            za_ = np.fmax(milano_z(qa_[:, 0], qa_[:, 1]), zi[t_] - 0.2)
-            zb_ = np.fmax(milano_z(qb_[:, 0], qb_[:, 1]), zi[t_] - 0.2)
-            za_ = np.where(np.isfinite(za_), za_, zi[t_]) + 0.12
-            zb_ = np.where(np.isfinite(zb_), zb_, zi[t_]) + 0.12
-            pav = np.array(hexrgb(MILANO_PAVING))[None] * tint[t_]
-            _quad(m, E(pa, zi[t_] + 0.12), E(pb, zi[t_] + 0.12), E(qb_, zb_), E(qa_, za_), pav, up[t_])
-            _quad(m, E(qa_, za_ - 0.2), E(qb_, zb_ - 0.2), E(qb_, zb_), E(qa_, za_), np.array(hexrgb(KERB_GRANITE))[None] * tint[t_], -o3[t_])
+            # The red brick pavement along the top of the wall: the slab
+            # within 2.9 m of the balustrade, a kerb (8 cm) above it.
+            band = unary_union([LineString([p_, q_]) for p_, q_ in zip(a[tall], b[tall])]).buffer(2.9, cap_style=2)
+            pav = np.array(hexrgb(MILANO_PAVING), float)
+            for g_, zR in MILANO["parts"]:
+                for pg in to_polys(g_.intersection(band)):
+                    if pg.area < 1.0:
+                        continue
+                    # (cleaned: the band's cut left near-duplicate points,
+                    # which crash the triangulator)
+                    pg = shapely.remove_repeated_points(pg.buffer(0).simplify(0.05), 0.08)
+                    if pg.is_empty or pg.geom_type != "Polygon" or pg.area < 1.0:
+                        continue
+                    # (shapely's constrained Delaunay: on these cut strips
+                    # the triangle library crashed outright)
+                    T3 = np.array([np.asarray(t3.exterior.coords)[:3, :2] for t3 in
+                                   shapely.constrained_delaunay_triangles(pg).geoms])
+                    if not len(T3):
+                        continue
+                    v = T3.reshape(-1, 2)
+                    zv = zR.sample(v[:, 0], v[:, 1])
+                    P = enu_fast(v[:, 0], v[:, 1], np.where(np.isfinite(zv), zv, 3.0) + 0.08).reshape(-1, 3, 3)
+                    a_, b_, c_ = P[:, 0], P[:, 1], P[:, 2]
+                    fl = np.cross(b_ - a_, c_ - a_)[:, 2] < 0
+                    m.tri(a_, np.where(fl[:, None], c_, b_), np.where(fl[:, None], b_, c_), pav, PLAIN)
         if (~tall).any():
             t_ = ~tall
             railing(m, (a - out * 0.1)[t_], (b - out * 0.1)[t_], zi[t_] + 0.02, STREET_RAIL, 0.95)
