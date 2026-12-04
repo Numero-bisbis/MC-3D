@@ -857,7 +857,7 @@
    ]
   ]
  ],
- "triangles": 5904808,
+ "triangles": 5915279,
  "tunnel": true,
  "drive": {
   "file": "monte-carlo-drive.png",
@@ -883,9 +883,9 @@
    ]
   ]
  },
- "buildings": 1010,
+ "buildings": 1009,
  "dropped": 7,
- "rooftop": 108,
+ "rooftop": 107,
  "roof_plants": 107,
  "levels": 1012,
  "towers": 8,
@@ -897,15 +897,15 @@
   82,
   7,
   173,
-  184,
+  183,
   159,
   1,
   47,
   23
  ],
  "buildings_in_france": 4355,
- "balconies": 1071,
- "shop_buildings": 199,
+ "balconies": 1056,
+ "shop_buildings": 198,
  "casino_halls": 6,
  "verandas": 3,
  "rascasse": {
@@ -990,6 +990,10 @@
   15.8,
   20.7
  ],
+ "kennedy_west": {
+  "windows": 124,
+  "bar_bays": 6
+ },
  "kennedy_block": {
   "bays": 10,
   "storeys": [
@@ -1039,22 +1043,22 @@
  "west_quay_wall_m": 3419,
  "tunnel_portals": 48,
  "road_m": 119305,
- "kerb_m": 99350,
+ "kerb_m": 99309,
  "lamps": 2717,
- "spectators": 5427,
- "sidewalk_m2": 56336,
- "kerb_stone_m": 12815,
- "kerb_red_white_m": 819,
+ "spectators": 5471,
+ "sidewalk_m2": 56683,
+ "kerb_stone_m": 12930,
+ "kerb_red_white_m": 823,
  "hairpin_wall_m": 87,
  "allee_shops": 10,
  "casino_apron_m2": 1902,
  "cafe_parasols": 16,
  "balustrade_m": 495,
- "side_street_steps_m": 289,
- "street_railing_m": 337,
+ "side_street_steps_m": 288,
+ "street_railing_m": 339,
  "garden_wall_m": 509,
- "street_wall_up_m": 967,
- "street_wall_down_m": 460,
+ "street_wall_up_m": 961,
+ "street_wall_down_m": 443,
  "carpark_doors": 1,
  "grid_slots": 20,
  "ostende_parapet_m": 421,
@@ -1182,7 +1186,7 @@
   "harbour": 50628,
   "photo roofs": 0
  },
- "roof_kit": 3163,
+ "roof_kit": 3162,
  "roof_texels_per_m": 3.84,
  "sources": [
   "IGN LiDAR HD MNT/MNS (Etalab 2.0)",
