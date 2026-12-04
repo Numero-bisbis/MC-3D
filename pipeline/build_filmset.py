@@ -4663,6 +4663,7 @@ def flatten_port(mnt, sea):
 # bare limestone with grass under the pines. Here the esplanade is rebuilt
 # flat at the boulevard's level with a vertical wall down to the quay.
 QA = None
+_QA_PTS = []                            # OSM points, for quai_setup (set in main)
 QA_CENTRE = (7.42189, 43.73505)        # by the esplanade (OSM way 941748453)
 QA_STRAIGHT = [(3080, 3320), (0, 220)]  # lap metres along Boulevard Albert 1er
 QA_ASPHALT = "#8f6658"                 # the esplanade: red-brown like the walk under the pines (Fly, 2026-11-20)
@@ -4718,6 +4719,14 @@ def quai_setup(ways, mnt, sea):
     terr = max(to_polys(terr), key=lambda q: q.area) if not terr.is_empty else None
     if terr is None or terr.area < 1000:
         return None
+    # The Tabac terrace at the north tip is mostly outside the mapped
+    # area; left to the 2021 scan it rose from the esplanade in lumps of
+    # tent-topped ground. Joined here, it gets the boulevard's level and
+    # its own walls.
+    tab = Polygon(QA_TABAC).difference(road).difference(t["line"].buffer(TRACK_HALF + 2.6))
+    if not tab.is_empty:
+        j_ = unary_union([terr] + [q for q in to_polys(tab) if q.buffer(0.5).intersects(terr)])
+        terr = max(to_polys(j_), key=lambda q: q.area)
     # Straight across the wall's shallow recesses (up to 8 m wide): left
     # in, the 3 m ground grid humped up in them at the foot of the wall.
     closed_ = terr.buffer(4.0, join_style=2).buffer(-4.0, join_style=2)
@@ -4827,6 +4836,23 @@ def quai_setup(ways, mnt, sea):
         ok = near & np.isfinite(lo)
         mnt[br[ok], bc[ok]] = np.minimum(mnt[br[ok], bc[ok]], lo[ok])
     walk = terr.intersection(road.buffer(QA_WALK_W))
+    # The service ramps into the Louis Chiron car park stop short of the
+    # wall at the quay's level: run up to the door, the road climbed the
+    # 3 m ground cell at the wall's foot as a wedge over the opening.
+    doors = [Point(x_, y_) for (x_, y_), tg in _QA_PTS if tg.get("amenity") == "parking_entrance"]
+    if doors:
+        dz = unary_union([d.buffer(2.0) for d in doors])
+        cut_ = terr.buffer(3.5)
+        for k_, (tg, p_, cl) in enumerate(ways):
+            if cl or tg.get("highway") != "service" or len(p_) < 2:
+                continue
+            ls = LineString(p_)
+            if not ls.intersects(dz):
+                continue
+            rest = ls.difference(cut_)
+            parts = [g for g in getattr(rest, "geoms", [rest]) if g.geom_type == "LineString" and g.length > 2]
+            if parts:
+                ways[k_] = (tg, [tuple(c[:2]) for c in max(parts, key=lambda g: g.length).coords], cl)
     print(f"Quai Albert 1er: esplanade {terr.area:.0f} m2, retaining wall {sum(s.length for s in segs):.0f} m")
     return {"poly": terr, "zup": zup, "drop": drop_line, "low": lowR, "mask": ins, "walk": walk,
             "segs": (a[drop], b[drop], out[drop]), "kd": kd, "on": np.nonzero(on)[0],
@@ -20020,6 +20046,8 @@ def main():
         PROM = ostende_setup(mnt_f)
         global QA
         mnt_before = mnt_f.copy()
+        global _QA_PTS
+        _QA_PTS = pts
         QA = quai_setup(ways, mnt_f, sea)
         if QA is not None:
             # The pit buildings and stands on the esplanade come off the
