@@ -718,6 +718,7 @@ def ground_mesh(mnt, sea):
             Z[inr] = np.minimum(Z[inr], FM["rim_z"] - 0.2)
     Z, Zs = quai_ground(X, Y, Z)
     Z, Zs = sidewalk_ground(X, Y, Z, Zs)
+    Z, Zs = milano_ground(X, Y, Z, Zs)
     Z = rampe_clamp(X, Y, Z)
     for pt_ in PORTALS:
         if pt_.get("surface"):
@@ -913,6 +914,9 @@ def ground_z_fine(gz, x, y):
         lo = a + fx * (b - a) + fy * (c - a)
         hi = d + (1 - fx) * (c - d) + (1 - fy) * (b - d)
         z = np.where(ok, np.where(fx + fy <= 1, lo, hi), z)
+    if MILANO is not None:
+        zm = milano_z(x, y)
+        z = np.where(np.isfinite(zm), zm, z)
     return z
 
 
@@ -3721,6 +3725,11 @@ def buildings(m, feats, mns, mnt, ortho, stats, facades, photo=None):
             if key == JG_STAIRS_KEY:
                 footprint.append(jg_stairhouse(m, poly, mntR, stats))
                 continue
+            if key == KJ_MIR_KEY:
+                continue            # the Hôtel Miramar: kj_west() builds it (with the Kennedy block)
+            if key == MILANO_CAFE and MILANO is not None:
+                footprint.append(orient(Polygon(MILANO_CAFE_PLAN), 1.0))     # milano() builds the café
+                continue
             if key == RASCASSE:
                 footprint.append(rascasse(m, mntR, stats))
                 stats["landmarks"] = stats.get("landmarks", 0) + 1
@@ -4643,6 +4652,12 @@ def flatten_port(mnt, sea):
     near_sea = ndimage.distance_transform_edt(~sea[r0:r1, c0:c1]) * RES < 90
     hump = land & near_sea & (quay < 4.0) & (F - quay > 1.5) & (around < quay + 2.5)
     hump = ndimage.binary_dilation(hump, iterations=3) & land
+    for bx0, by0, bx1, by1 in BUILT_ZONES:
+        # Avenue J.F. Kennedy is no hump: the 2021 building site's pit
+        # (-6.5 m) pulled the "around" level down and its pavement and
+        # carriageway were sunk 1.7 m to the moorings' level.
+        hump[max(int((Y1 - by1) / RES) - r0, 0):max(int((Y1 - by0) / RES) - r0, 0),
+             max(int((bx0 - X0) / RES) - c0, 0):max(int((bx1 - X0) / RES) - c0, 0)] = False
     out = mnt.copy()
     sub = out[r0:r1, c0:c1]
     sub[hump] = np.minimum(sub[hump], quay[hump] + 0.15)
@@ -4672,12 +4687,6 @@ QA_WALK_W = 6.0                        # m, from the boulevard's pavement edge
 QA_DECK = "#e3ddd0"                    # the pool deck: pale stone
 QA_STONE, QA_COPING, QA_FACE = "#e2dbcb", "#efe9dc", "#cfc6b3"
 QA_ESP_Z = 4.1                         # m NGF: the esplanade north of the pool (2021 LiDAR between the tents)
-# The Tabac terrace at the esplanade's north tip, level with the boulevard
-# where it climbs to Sainte-Dévote (2021 LiDAR: 6.4-6.7 m, the esplanade
-# beside it 3.7-4.1 m). L93.
-QA_TABAC = [(1056070, 6303034), (1056088, 6303034), (1056096, 6303038), (1056104, 6303050),
-            (1056112, 6303054), (1056120, 6303057), (1056125, 6303062), (1056125, 6303085),
-            (1056070, 6303085)]
 QA_STEP_MIN = 0.25                     # m: a lower drop between the walk and the esplanade is a slope
 
 
@@ -4714,19 +4723,13 @@ def quai_setup(ways, mnt, sea):
               for i0, i1 in _runs(on)]
     road = unary_union([p.buffer(TRACK_HALF + 2.6) for p in pieces])
     terr = area.difference(road)
+    if MILANO_TERRACE is not None:
+        terr = terr.difference(MILANO_TERRACE.buffer(0.3))   # (the café's terrace, lower: milano_setup())
     # The rest of the lap (the harbour road) keeps its own pavements.
     terr = terr.difference(t["line"].buffer(TRACK_HALF + 2.6))
     terr = max(to_polys(terr), key=lambda q: q.area) if not terr.is_empty else None
     if terr is None or terr.area < 1000:
         return None
-    # The Tabac terrace at the north tip is mostly outside the mapped
-    # area; left to the 2021 scan it rose from the esplanade in lumps of
-    # tent-topped ground. Joined here, it gets the boulevard's level and
-    # its own walls.
-    tab = Polygon(QA_TABAC).difference(road).difference(t["line"].buffer(TRACK_HALF + 2.6))
-    if not tab.is_empty:
-        j_ = unary_union([terr] + [q for q in to_polys(tab) if q.buffer(0.5).intersects(terr)])
-        terr = max(to_polys(j_), key=lambda q: q.area)
     # Straight across the wall's shallow recesses (up to 8 m wide): left
     # in, the 3 m ground grid humped up in them at the foot of the wall.
     closed_ = terr.buffer(4.0, join_style=2).buffer(-4.0, join_style=2)
@@ -4735,17 +4738,19 @@ def quai_setup(ways, mnt, sea):
               and tg.get("leisure") == "swimming_pool"]
     if pools_:
         closed_ = closed_.difference(unary_union(pools_))
+    if MILANO_TERRACE is not None:
+        closed_ = closed_.difference(MILANO_TERRACE.buffer(0.3))
     if not closed_.is_empty:
         terr = max(to_polys(unary_union([terr, closed_])), key=lambda q: q.area)
     terr = orient(terr.simplify(0.25), 1.0)
 
     # Two levels up here, not one (2021 LiDAR ground between the Grand
-    # Prix tents, Mapillary 2021-2026): the walk under the pines and the
-    # Tabac terrace at the north end follow the boulevard as it climbs to
-    # Sainte-Dévote (to 6.7 m), the esplanade itself stays flat at about
-    # 4.1 m over the Louis Chiron car park and the Prince's car museum,
-    # behind a stone balustrade on a retaining wall.
-    hi = terr.intersection(road.buffer(QA_WALK_W)).union(terr.intersection(Polygon(QA_TABAC)))
+    # Prix tents, Mapillary 2021-2026): the walk under the pines follows
+    # the boulevard as it climbs to Sainte-Dévote (to 6 m), the esplanade
+    # itself stays flat at about 4.1 m over the Louis Chiron car park and
+    # the Prince's car museum, behind a stone balustrade on a retaining
+    # wall. (The Tabac / Café Milano corner beyond is milano()'s.)
+    hi = terr.intersection(road.buffer(QA_WALK_W))
     hi = unary_union([q for q in to_polys(hi) if q.area > 20])
     hi_prep = shapely.prepared.prep(hi.buffer(1e-6)) if not hi.is_empty else None
 
@@ -5218,6 +5223,412 @@ def quai_pine_row(osm, upper, blds):
     return out
 
 
+# ------------------------------------------------------ Café Milano corner ----
+# At Sainte-Dévote the harbour is on two levels too. Avenue John F. Kennedy
+# leaves the roundabout at about 7 m and runs down a ramp along the top of
+# a rubble-stone retaining wall with a white stone balustrade, red brick
+# pavement and stone pines, to meet the quay about 80 m east; below it the
+# harbour road (the lap, Tabac) runs at 2.3 m. Caffè Milano (1 Quai
+# Albert 1er) is a one-storey timber and glass pavilion on a terrace at
+# 3.7 m, built against the upper level at the corner: its flat roof is a
+# terrace level with the boulevard above (2018-2025 street photos:
+# Mapillary 304757941144350, 297937492140318, 914980196034172; LiDAR 2021).
+# flatten_harbour() and flatten_port() take the harbour stretch of the lap
+# as the quays' level and had levelled the ramp, the terrace and the space
+# round the café down to the road: milano_setup() gives them back the
+# LiDAR's levels, milano() builds the wall, the balustrade, the slab and
+# the café.
+MILANO = None
+MILANO_CAFE = "BATIMENT0000000074074388"           # BD TOPO: the café
+MILANO_CAFE_PLAN = ((1056111.80, 6303049.50), (1056123.40, 6303055.50),   # front (harbour side), W to E
+                    (1056121.80, 6303061.60), (1056108.90, 6303055.60))
+# Where the levelling is undone (L93): the ramp from the café's corner to
+# its foot, up to the shops' line on the avenue's north side, and the
+# café's terrace.
+MILANO_RAMP_ZONE = ((1056119.0, 6303055.0), (1056213.0, 6303079.0), (1056213.0, 6303089.0),
+                    (1056173.0, 6303081.0), (1056131.0, 6303075.5), (1056119.0, 6303071.0))
+MILANO_TERRACE_BOX = (1056092.0, 6303032.0, 1056128.0, 6303056.0)
+# Behind the café, up to Boulevard Albert 1er and the roundabout: the upper
+# level (6.5-7 m), its pavement on the café's roof line.
+MILANO_UPPER_ZONE = ((1056095.0, 6303035.0), (1056105.0, 6303051.0), (1056108.6, 6303055.8),
+                     (1056121.6, 6303061.8), (1056119.0, 6303066.0), (1056099.0, 6303066.0),
+                     (1056091.0, 6303049.0))
+MILANO_TERRACE = None           # the café's terrace (polygon), found before quai_setup() so the esplanade leaves it out
+MILANO_ROAD_Z = 2.3             # m, the harbour road below the ramp (the lap at Tabac)
+MILANO_WALL_DROP = 1.1          # m: lower than that past the edge is a wall
+MILANO_RUBBLE_FROM = 1.6        # m: taller drops are rubble stone with the balustrade on top
+MILANO_WOOD = "#8a5c3c"         # the café's timber cladding
+MILANO_PAVING = "#a5715f"       # red brick on the ramp's pavement (as SW_PAVING)
+
+
+def milano_terrace(mnt_raw, sea):
+    """The café's terrace: a strip of quay at 3.7 m between the esplanade
+    (6.5 m by Sainte-Dévote) and the harbour road (2.3 m), from the steps
+    down from the esplanade to the corner, sloping down to the road at its
+    east end. In OpenStreetMap it is part of the esplanade's pedestrian
+    area, which quai_setup() lays flat at the boulevard's level."""
+    sel = raster_mask(box(*MILANO_TERRACE_BOX))
+    raw_ = np.nan_to_num(mnt_raw, nan=-99)
+    t_ = sel & ~sea & (raw_ > MILANO_ROAD_Z + 0.3) & (raw_ < 4.4) \
+        & ~raster_mask(Polygon(MILANO_CAFE_PLAN).buffer(0.3))
+    t_ = ndimage.binary_opening(t_, iterations=1)
+    lab, n = ndimage.label(t_)
+    if n == 0:
+        return None
+    sizes = ndimage.sum(t_, lab, np.arange(1, n + 1))
+    t_ = lab == (int(np.argmax(sizes)) + 1)
+    if t_.sum() * RES * RES < 40:
+        return None
+    t_ = ndimage.binary_fill_holes(ndimage.binary_closing(t_, iterations=2))
+    rr, cc = np.nonzero(t_)
+    xs, ys = cell_xy(rr, cc)
+    h = RES / 2 + 0.01
+    poly = unary_union(shapely.box(xs - h, ys - h, xs + h, ys + h)).simplify(0.35)
+    return max(to_polys(poly), key=lambda q: q.area)
+
+
+def milano_setup(mnt_raw, mnt_f, mns, sea):
+    """Gives the ramp and the café's terrace back their LiDAR levels
+    (wherever the harbour levelling lowered them by more than 30 cm), in
+    the terrain model and in the surface model, and finds the edges where
+    they drop to the road. Returns what the ground grid, the roads and
+    milano() need."""
+    if TRACK is None:
+        return None
+    cafe = Polygon(MILANO_CAFE_PLAN)
+    raw_ = np.nan_to_num(mnt_raw, nan=-99)
+    # Not the LiDAR's sloping metre at the edge of a drop (the ground
+    # model interpolates down the wall's face): no cell on a slope over
+    # 40 %, nor next to one.
+    gy_, gx_ = np.gradient(np.nan_to_num(mnt_raw, nan=0.0), RES)
+    steep = ndimage.binary_dilation(np.hypot(gx_, gy_) > 0.4, iterations=1)
+    ok_ = ~sea & np.isfinite(mnt_raw) & ~steep & ~raster_mask(cafe.buffer(0.3))
+    # The ramp: everything a metre above the harbour road, up to the
+    # building line on the avenue's north side (the lap itself stays out:
+    # Avenue d'Ostende climbs past its west end).
+    ramp = raster_mask(Polygon(MILANO_RAMP_ZONE)) & ok_ & (raw_ > MILANO_ROAD_Z + 1.0)
+    rr_, cc_ = np.nonzero(ramp)
+    rx_, ry_ = cell_xy(rr_, cc_)
+    ramp[rr_, cc_] = track_dist(rx_, ry_) > TRACK_HALF + 1.5
+    upper = raster_mask(Polygon(MILANO_UPPER_ZONE)) & ok_ & (raw_ > 5.5)
+    if QA is not None:
+        upper &= ~raster_mask(QA["poly"].buffer(0.5))
+    ur_, uc_ = np.nonzero(upper)
+    ux_, uy_ = cell_xy(ur_, uc_)
+    upper[ur_, uc_] = track_dist(ux_, uy_) > TRACK_HALF + 1.5
+    rp = ramp | upper
+    if MILANO_TERRACE is not None:
+        rp |= raster_mask(MILANO_TERRACE) & ok_
+    rp = ndimage.binary_opening(rp, iterations=2)
+    lab, n = ndimage.label(rp)
+    if n == 0:
+        return None
+    sizes = ndimage.sum(rp, lab, np.arange(1, n + 1))
+    rp = np.isin(lab, np.nonzero(sizes * RES * RES > 20)[0] + 1)
+    rp = ndimage.binary_fill_holes(rp)
+    if rp.sum() < 100:
+        return None
+    # The levels part by part: the terrace (3.7 m) and the rest (the ramp
+    # and the upper level) are separate slabs with a wall between them.
+    T_ = raster_mask(MILANO_TERRACE) if MILANO_TERRACE is not None else np.zeros(rp.shape, bool)
+    raw0 = np.nan_to_num(mnt_raw, nan=0.0)
+    zfill = np.full(rp.shape, np.nan, np.float32)
+    rp_all = np.zeros(rp.shape, bool)
+    polys, parts = [], []
+    for part in (rp & ~T_, rp & T_):
+        if part.sum() < 40:
+            continue
+        # Smoothed LiDAR levels, from the cells inside only (the road below
+        # must not pull the edge down).
+        num = ndimage.uniform_filter(np.where(part, raw0, 0.0), 5)
+        den = ndimage.uniform_filter(part.astype(np.float32), 5)
+        zr = np.where(part, num / np.maximum(den, 1e-6), np.nan).astype(np.float32)
+        # Every cell takes its nearest inside cell's level (edge points of
+        # the slab and the roads sample just outside the 50 cm mask).
+        idx = ndimage.distance_transform_edt(~part, return_distances=False, return_indices=True)
+        zf_ = zr[idx[0], idx[1]]
+        # Out to the middle of the LiDAR's sloping edge (where the wall's
+        # face stands), at the level of the top.
+        grow = ndimage.binary_dilation(part, iterations=3) & ~rp & ~rp_all & ~sea \
+            & ~raster_mask(cafe.buffer(0.3)) & (raw_ > (zf_ + MILANO_ROAD_Z) / 2)
+        gr_, gc_ = np.nonzero(grow)
+        gx__, gy__ = cell_xy(gr_, gc_)
+        grow[gr_, gc_] = track_dist(gx__, gy__) > TRACK_HALF + 0.5
+        part = part | grow
+        rp_all |= part
+        zfill = np.where(part, zf_, zfill)
+        # Its outline (cell squares, merged and simplified), never over the
+        # lap's edge (at the ramp's foot it runs 5 m away).
+        rr, cc = np.nonzero(part)
+        xs, ys = cell_xy(rr, cc)
+        h = RES / 2 + 0.01
+        pp = unary_union(shapely.box(xs - h, ys - h, xs + h, ys + h)).simplify(0.35)
+        pp = pp.difference(TRACK["line"].buffer(TRACK_HALF + 0.4))
+        pk = [orient(q, 1.0) for q in to_polys(pp) if q.area > 10]
+        polys += pk
+        if pk:
+            parts.append((unary_union(pk), Raster(zf_)))
+    rp = rp_all
+    # The terrain model and the surface model (what stood on the ramp
+    # keeps its height: the pines along it).
+    old = mnt_f[rp].copy()
+    mnt_f[rp] = zfill[rp]
+    mns[rp] = mns[rp] + (zfill[rp] - old)
+    # Off the slabs, each cell the nearest slab cell's level.
+    idx = ndimage.distance_transform_edt(~rp, return_distances=False, return_indices=True)
+    zfill = zfill[idx[0], idx[1]]
+    poly = unary_union(polys)
+    R0 = Raster(mnt_raw)
+    Rz = Raster(zfill)
+    # The edges that drop to the road: metre by metre round each outline,
+    # the LiDAR ground 1.5 m outside lower than the slab by more than
+    # MILANO_WALL_DROP. (Lap: no wall ever stands on the circuit.)
+    A, B, OUT, ZI, ZO = [], [], [], [], []
+    for q in polys:
+        ring = np.asarray(q.exterior.coords)[:, :2]     # ccw: outside is on the right
+        dense = []
+        for a, b in zip(ring[:-1], ring[1:]):
+            k = max(1, int(math.ceil(np.linalg.norm(b - a) / 1.0)))
+            for i in range(k):
+                dense.append(a + (b - a) * i / k)
+        dense = np.array(dense + [ring[-1]])
+        a, b = dense[:-1], dense[1:]
+        L = np.linalg.norm(b - a, axis=1) + 1e-9
+        u = (b - a) / L[:, None]
+        out = np.column_stack([u[:, 1], -u[:, 0]])
+        mid = (a + b) / 2
+        zi = Rz.sample(mid[:, 0] - out[:, 0] * 0.6, mid[:, 1] - out[:, 1] * 0.6)
+        zo = np.fmin(R0.sample(mid[:, 0] + out[:, 0] * 1.5, mid[:, 1] + out[:, 1] * 1.5),
+                     R0.sample(mid[:, 0] + out[:, 0] * 2.5, mid[:, 1] + out[:, 1] * 2.5))
+        dk, jk = TRACK["kd"].query(np.column_stack([mid[:, 0] + out[:, 0] * 2.0, mid[:, 1] + out[:, 1] * 2.0]))
+        near_lap = dk < TRACK_HALF + 4.0
+        # Down to the road beside the lap, not lower.
+        zo = np.where(near_lap, np.fmax(zo, TRACK["z"][jk] - 0.05), zo)
+        drop = np.isfinite(zo) & np.isfinite(zi) & (zi - zo > MILANO_WALL_DROP)
+        # (Beside Boulevard Albert 1er, up at the roundabout's level, the
+        # pavement meets the lap at a kerb: no wall.)
+        drop &= ~(near_lap & (TRACK["z"][jk] > 4.0))
+        drop &= ~contains_xy(cafe.buffer(0.8), mid[:, 0] + out[:, 0] * 1.0, mid[:, 1] + out[:, 1] * 1.0)
+        lab_, nl_ = ndimage.label(drop)
+        for r_ in range(1, nl_ + 1):
+            if (lab_ == r_).sum() < 3:
+                drop[lab_ == r_] = False
+        A.append(a[drop]); B.append(b[drop]); OUT.append(out[drop]); ZI.append(zi[drop]); ZO.append(zo[drop])
+    w = {k: np.concatenate(v) if v else np.zeros((0, 2)) for k, v in (("a", A), ("b", B), ("out", OUT), ("zi", ZI), ("zo", ZO))}
+    segs = [LineString([p, q_]) for p, q_ in zip(w["a"], w["b"])]
+    drop_line = unary_union(segs) if segs else None
+    print(f"Café Milano corner: {poly.area:.0f} m2 given back their levels, "
+          f"{np.linalg.norm(w['b'] - w['a'], axis=1).sum():.0f} m of wall")
+    return {"poly": poly, "parts": parts, "bounds": poly.bounds, "z": Rz, "walls": w,
+            "drop": drop_line, "cafe": cafe, "raw": R0}
+
+
+def milano_z(x, y):
+    """The slab's level at x, y (NaN off it)."""
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    out = np.full(np.shape(x), np.nan)
+    if MILANO is None:
+        return out
+    b = MILANO["bounds"]
+    near = (x >= b[0]) & (x <= b[2]) & (y >= b[1]) & (y <= b[3])
+    if near.any():
+        ins = np.zeros(np.shape(x), bool)
+        ins[near] = contains_xy(MILANO["poly"], x[near], y[near])
+        if ins.any():
+            out[ins] = MILANO["z"].sample(x[ins], y[ins])
+    return out
+
+
+def milano_mnt(mnt):
+    """The terrain model the ground mesh is cut from: under the slab 15 cm
+    below it (the fine ground patches round it must not z-fight with it)."""
+    if MILANO is None:
+        return mnt
+    out = mnt.copy()
+    mk = raster_mask(MILANO["poly"])
+    out[mk] = np.minimum(out[mk], np.nan_to_num(MILANO["z"].a[mk], nan=out[mk]) - 0.15)
+    return out
+
+
+def milano_ground(X, Y, Z, Zs):
+    """The 3 m ground grid round the corner: under the slab just below
+    it, but down at the road's level within a grid step of a wall (inside
+    and out), so no ground triangle ramps out from the wall's foot."""
+    if MILANO is None:
+        return Z, Zs
+    zs = milano_z(X, Y)
+    ins = np.isfinite(zs)
+    Z, Zs = Z.copy(), Zs.copy()
+    Z[ins] = zs[ins] - 0.15
+    Zs[ins] = zs[ins]
+    w = MILANO["walls"]
+    if len(w["a"]):
+        from scipy.spatial import cKDTree
+        mid = (w["a"] + w["b"]) / 2
+        d, j = cKDTree(mid).query(np.column_stack([X.ravel(), Y.ravel()]), distance_upper_bound=GRID + 0.8)
+        hit = np.isfinite(d).reshape(X.shape)
+        if hit.any():
+            jj = j.reshape(X.shape)[hit]
+            lo = w["zo"][jj] - 0.2
+            Z[hit] = np.minimum(Z[hit], lo)
+            out_ = hit & ~ins
+            Zs[out_] = np.minimum(Zs[out_], w["zo"][j.reshape(X.shape)[out_]])
+    return Z, Zs
+
+
+def milano(gm, m, tm, stats):
+    """The slab (painted from the ground map), the retaining wall in rubble
+    stone with its cornice and the white balustrade, and the café."""
+    if MILANO is None:
+        return 0
+    n_tri = 0
+    for pg, zR in [(q, zR_) for g_, zR_ in MILANO["parts"] for q in to_polys(g_)]:
+        tr = triangulate(orient(pg, 1.0), area=4)
+        if tr is None:
+            continue
+        v, tri = tr
+        z = zR.sample(v[:, 0], v[:, 1])
+        z = np.where(np.isfinite(z), z, 3.0)
+        # Red-brown asphalt like the esplanade's (the roads are their own
+        # meshes on top; the ground map here was the photo's pale smear).
+        P = enu_fast(v[:, 0], v[:, 1], z)
+        col = np.array(hexrgb(QA_ASPHALT), float)
+        a_, b_, c_ = P[tri[:, 0]], P[tri[:, 1]], P[tri[:, 2]]
+        fl = np.cross(b_ - a_, c_ - a_)[:, 2] < 0            # (wound to face up)
+        m.tri(a_, np.where(fl[:, None], c_, b_), np.where(fl[:, None], b_, c_), col, PLAIN)
+        n_tri += len(tri)
+    stats["milano_slab_tris"] = int(n_tri)
+    w = MILANO["walls"]
+    k = len(w["a"])
+    if k:
+        a, b, out, zi, zo = w["a"], w["b"], w["out"], w["zi"], w["zo"]
+        rng = np.random.default_rng(23)
+        tint = (0.94 + 0.08 * rng.random(k))[:, None]
+        o3 = np.column_stack([out, np.zeros(k)])
+        up = np.tile([0.0, 0.0, 1.0], (k, 1))
+        E = lambda p, z: enu_fast(p[:, 0], p[:, 1], z)
+        # The face, 5 cm proud of the edge, from under the road to the
+        # cornice. Rubble stone where the drop is tall (the ramp), dressed
+        # stone on the low terrace edge.
+        ao, bo = a + out * 0.05, b + out * 0.05
+        z0, z1 = zo - 0.35, zi - 0.12
+        tall = (zi - zo) > MILANO_RUBBLE_FROM
+        seg = np.linalg.norm(b - a, axis=1)
+        s0 = np.r_[0.0, np.cumsum(seg)[:-1]]
+        if tall.any():
+            t_ = tall
+            rc = np.array(hexrgb(WALL_RUBBLE))[None] * tint[t_]
+            _quad_uv(m, E(ao[t_], z0[t_]), E(bo[t_], z0[t_]), E(bo[t_], z1[t_]), E(ao[t_], z1[t_]), rc, o3[t_],
+                     [np.column_stack([s0[t_], np.zeros(t_.sum())]), np.column_stack([s0[t_] + seg[t_], np.zeros(t_.sum())]),
+                      np.column_stack([s0[t_] + seg[t_], z1[t_] - z0[t_]]), np.column_stack([s0[t_], z1[t_] - z0[t_]])],
+                     style=RUBBLE)
+        if (~tall).any():
+            t_ = ~tall
+            st = np.array(hexrgb(QA_FACE))[None] * tint[t_]
+            _quad(m, E(ao[t_], z0[t_]), E(bo[t_], z0[t_]), E(bo[t_], z1[t_]), E(ao[t_], z1[t_]), st, o3[t_])
+        # The cornice: a pale moulded band overhanging the face.
+        cope = np.array(hexrgb("#e9e3d5"))
+        ci, cb_ = a - out * 0.3, b - out * 0.3
+        co, cob = a + out * 0.18, b + out * 0.18
+        _quad(m, E(co, zi - 0.22), E(cob, zi - 0.22), E(cob, zi + 0.02), E(co, zi + 0.02), cope * 0.95, o3)
+        _quad(m, E(co, zi - 0.22), E(cob, zi - 0.22), E(bo, zi - 0.22), E(ao, zi - 0.22), cope * 0.8, -up)
+        _quad(m, E(ci, zi + 0.02), E(cb_, zi + 0.02), E(cob, zi + 0.02), E(co, zi + 0.02), cope, up)
+        # The balustrade on top of the tall wall (a white stone one along
+        # the ramp, as in the street photos), and a low kerb-wall on the
+        # terrace's edge.
+        if tall.any():
+            n_b = balustrade(m, (a - out * 0.12)[tall], (b - out * 0.12)[tall], zi[tall] + 0.02)
+            stats["milano_balustrade_m"] = int(n_b)
+            # The red brick pavement along the top of the wall: the slab
+            # within 2.9 m of the balustrade, a kerb (8 cm) above it.
+            band = unary_union([LineString([p_, q_]) for p_, q_ in zip(a[tall], b[tall])]).buffer(2.9, cap_style=2)
+            pav = np.array(hexrgb(MILANO_PAVING), float)
+            for g_, zR in MILANO["parts"]:
+                for pg in to_polys(g_.intersection(band)):
+                    if pg.area < 1.0:
+                        continue
+                    # (cleaned: the band's cut left near-duplicate points,
+                    # which crash the triangulator)
+                    pg = shapely.remove_repeated_points(pg.buffer(0).simplify(0.05), 0.08)
+                    if pg.is_empty or pg.geom_type != "Polygon" or pg.area < 1.0:
+                        continue
+                    # (shapely's constrained Delaunay: on these cut strips
+                    # the triangle library crashed outright)
+                    T3 = np.array([np.asarray(t3.exterior.coords)[:3, :2] for t3 in
+                                   shapely.constrained_delaunay_triangles(pg).geoms])
+                    if not len(T3):
+                        continue
+                    v = T3.reshape(-1, 2)
+                    zv = zR.sample(v[:, 0], v[:, 1])
+                    P = enu_fast(v[:, 0], v[:, 1], np.where(np.isfinite(zv), zv, 3.0) + 0.08).reshape(-1, 3, 3)
+                    a_, b_, c_ = P[:, 0], P[:, 1], P[:, 2]
+                    fl = np.cross(b_ - a_, c_ - a_)[:, 2] < 0
+                    m.tri(a_, np.where(fl[:, None], c_, b_), np.where(fl[:, None], b_, c_), pav, PLAIN)
+        if (~tall).any():
+            t_ = ~tall
+            railing(m, (a - out * 0.1)[t_], (b - out * 0.1)[t_], zi[t_] + 0.02, STREET_RAIL, 0.95)
+        stats["milano_wall_m"] = int(seg.sum())
+    milano_cafe(m)
+    stats["milano_cafe"] = 1
+    return k
+
+
+def milano_cafe(m):
+    """Caffè Milano: a timber pavilion with a glass front on its terrace,
+    the fascia carrying its name, and a flat roof that is a terrace level
+    with the upper ground behind it (glass railing, white parasols)."""
+    F = Frame(m, MILANO_CAFE_PLAN[0], np.subtract(MILANO_CAFE_PLAN[1], MILANO_CAFE_PLAN[0]))
+    L = float(np.linalg.norm(np.subtract(MILANO_CAFE_PLAN[1], MILANO_CAFE_PLAN[0])))
+    D = 6.4                                   # depth into the corner (t < 0)
+    R0 = MILANO["raw"]
+    # Floor: the terrace in front; roof: the ground behind (LiDAR).
+    zf_ = milano_z(*np.array([F.xy(s_, 1.8) for s_ in (2.0, L / 2, L - 2.0)]).T)
+    zf = float(np.nanmedian(zf_)) if np.isfinite(zf_).any() else 3.7
+    zb_ = R0.sample(*np.array([F.xy(s_, -D - 2.5) for s_ in (2.0, L / 2, L - 2.0)]).T)
+    zt = float(np.nanmedian(zb_)) if np.isfinite(zb_).any() else zf + 3.0
+    zt = float(np.clip(zt, zf + 2.6, zf + 3.6))
+    wood = np.array(hexrgb(MILANO_WOOD), float)
+    dark = np.array(hexrgb("#2c2621"), float)
+    pale = np.array(hexrgb("#ddd6c7"), float)
+    white = np.array(hexrgb("#f2efe8"), float)
+    # Plinth and the timber body (closed at the back and west end, where it
+    # stands against the upper level and the esplanade's wall).
+    F.box(-0.1, L + 0.1, -D - 0.1, 0.25, zf - 0.8, zf + 0.12, pale * 0.95)
+    F.box(0.0, L, -D, 0.0, zf + 0.12, zt - 0.12, wood, top=False)
+    # The glass front and east end, between slim timber posts.
+    nb = max(1, int(round(L / 2.2)))
+    for k in range(nb):
+        s0_, s1_ = k * L / nb, (k + 1) * L / nb
+        F.glass("+t", 0.02, s0_ + 0.09, s1_ - 0.09, zf + 0.15, zt - 0.95, k, 0)
+    for k in range(nb + 1):
+        s_ = k * L / nb
+        F.box(s_ - 0.09, s_ + 0.09, -0.05, 0.1, zf + 0.12, zt - 0.85, wood * 0.85, top=False)
+    ne = max(1, int(round(D / 2.2)))
+    for k in range(ne):
+        t0_, t1_ = -D + k * D / ne, -D + (k + 1) * D / ne
+        F.glass("+s", L + 0.02, t0_ + 0.09, t1_ - 0.09, zf + 0.15, zt - 0.95, k, 0)
+    # The fascia (timber), with the name on a pale board in the middle.
+    F.box(-0.15, L + 0.15, -D - 0.1, 0.3, zt - 0.95, zt - 0.12, wood * 0.92, top=False, bottom=True)
+    F.box(L / 2 - 2.0, L / 2 + 2.0, 0.3, 0.36, zt - 0.8, zt - 0.3, np.array(hexrgb("#efe6d2"), float))
+    for k in range(6):                        # the script letters, as dark strokes
+        s_ = L / 2 - 1.6 + k * 0.62
+        F.box(s_, s_ + 0.34, 0.36, 0.39, zt - 0.7, zt - 0.4, dark)
+    # The roof terrace: a slab level with the ground behind, a glass
+    # railing round its front and east edge, white parasols.
+    F.box(-0.25, L + 0.25, -D - 0.25, 0.45, zt - 0.12, zt + 0.05, pale)
+    zr = zt + 0.05
+    A = np.array([F.xy(-0.1, 0.35), F.xy(L + 0.15, 0.35)])
+    B = np.array([F.xy(L + 0.15, 0.35), F.xy(L + 0.15, -D - 0.1)])
+    railing(m, A, B, np.array([zr, zr]), STREET_RAIL, 1.0)
+    for s_, t_ in ((2.6, -2.2), (6.6, -2.4), (10.6, -2.2)):
+        F.box(s_ - 0.04, s_ + 0.04, t_ - 0.04, t_ + 0.04, zr, zr + 2.4, np.array(hexrgb("#b9b2a4"), float), top=False)
+        sq = orient(Polygon([F.xy(s_ + dx, t_ + dy) for dx, dy in ((1.4, 1.4), (-1.4, 1.4), (-1.4, -1.4), (1.4, -1.4))]), 1.0)
+        add_cap(m, sq, zr + 2.1, 0.4, white, PLAIN)
+        add_roof(m, orient(sq, -1.0), zr + 2.1, white * 0.78, False)
+        F.box(s_ - 0.45, s_ + 0.45, t_ - 0.45, t_ + 0.45, zr + 0.7, zr + 0.76, white * 0.95, bottom=True)
+    return orient(Polygon(MILANO_CAFE_PLAN), 1.0)
+
+
 # --------------------------------------------------------------- sidewalks ----
 # Around the circuit the space between the road and the buildings is
 # pavement: flat paving a kerb above the road, up to the shop fronts. Left
@@ -5561,6 +5972,8 @@ def sidewalks_setup(ways, mnt, sea, feats):
     if hp is not None:
         walk = unary_union([walk.difference(hp["poly"].buffer(1.0)), hp["upper"], hp["lower"]])
         hp_zone = hp["poly"].buffer(0.5)       # (its edge points too)
+    if MILANO is not None:
+        walk = walk.difference(MILANO["poly"].buffer(0.3))      # (the ramp is milano()'s slab)
     walk = unary_union([q for q in to_polys(walk) if q.area > 6])
     if walk.is_empty:
         return None
@@ -5582,6 +5995,8 @@ def sidewalks_setup(ways, mnt, sea, feats):
     skip = [blds.buffer(0.5), sea_poly.buffer(1.0)]
     if QA is not None:
         skip.append(QA["poly"].buffer(1.0))
+    if MILANO is not None:
+        skip.append(MILANO["poly"].buffer(1.5))
     if MT is not None:
         skip.append(MT["zone"])
     if TUNNEL is not None:
@@ -12105,6 +12520,34 @@ def kj_ground(mnt):
     walk = (s > KJ_S[0] - 0.5) & (s < KJ["s1"] + 0.5) & (t > KJ_FRONT - 0.2) & (t < 0.0) & ok
     sub[walk] = KJ["zj"] + 0.12
     out[r0:r1, c0:c1] = sub.reshape(rr.shape)
+    # West of it (kj_west()): under the hotel and the bar the slope down
+    # from Ostende sinks below each floor.
+    for poly, zf in KJ.get("west", []):
+        x0, y0, x1, y1 = poly.bounds
+        c0, c1 = int((x0 - X0) / RES), int(math.ceil((x1 - X0) / RES))
+        r0, r1 = int((Y1 - y1) / RES), int(math.ceil((Y1 - y0) / RES))
+        rr, cc = np.mgrid[r0:r1, c0:c1]
+        cx, cy = cell_xy(rr.ravel(), cc.ravel())
+        sub = out[r0:r1, c0:c1].ravel()
+        ins = contains_xy(poly, cx, cy) & np.isfinite(sub)
+        sub[ins] = np.minimum(sub[ins], zf - 0.4)
+        out[r0:r1, c0:c1] = sub.reshape(rr.shape)
+    if PROM is not None:
+        # Ostende's "lowest ground within 3 / 6 m" (ostende_setup(), from
+        # the raw LiDAR) still held the old pit at -6.5 m: ground_mesh()
+        # capped the avenue's nodes to 3 m over it and the carriageway in
+        # front of the block sagged 1.5 m. Taken again from the levelled
+        # ground here.
+        allp = unary_union([KJ["poly"]] + [p for p, _ in KJ.get("west", [])])
+        x0, y0, x1, y1 = allp.buffer(30.0).bounds
+        c0, c1 = max(int((x0 - X0) / RES), 0), min(int((x1 - X0) / RES), out.shape[1])
+        r0, r1 = max(int((Y1 - y1) / RES), 0), min(int((Y1 - y0) / RES), out.shape[0])
+        w_ = out[r0:r1, c0:c1]
+        h1 = ndimage.minimum_filter(np.where(np.isfinite(w_), w_, 1e3), 13)
+        h2 = ndimage.minimum_filter(h1, 13)
+        g = 26                                  # cells kept clear of the window's edge
+        PROM["hmin"][r0 + g:r1 - g, c0 + g:c1 - g] = h1[g:-g, g:-g]
+        PROM["hmin2"][r0 + g:r1 - g, c0 + g:c1 - g] = h2[g:-g, g:-g]
     return out
 
 
@@ -12266,10 +12709,255 @@ def kennedy_block(m, mntR, stats, fps):
         if rnd.random() < 0.5:
             sp = rnd.uniform(a0 + 1.5, a1 - 1.5)
             add_tree(m, *F.xy(sp, tb + 0.4 + bd * 0.5), bank, rnd.uniform(3.0, 4.2), rnd.uniform(1.2, 1.6), "broad", rnd)
-    KJ = dict(K, poly=unary_union(inner).buffer(0), s1=s1)
+    west_plan, west_low = kj_west(m, mntR, kd, pdk, pzk, stats)
+    plan += west_plan
+    KJ = dict(K, poly=unary_union(inner).buffer(0), s1=s1, west=west_low)
     stats["kennedy_block"] = {"bays": nb, "storeys": n_floors, "s1": round(float(s1), 1)}
     stats["landmarks"] = stats.get("landmarks", 0) + 1
     return [orient(q, 1.0) for q in plan]
+
+
+# West of the block, to the Café Milano corner, the same wedge under Avenue
+# d'Ostende holds (Mapillary 2025: 1078848184422286, 1544708253164857,
+# 1283305610128381, 759430337712555 from the avenue):
+# - the Hôtel Miramar (OSM 507048725, BD TOPO 74074375), rebuilt white and
+#   modern: a ground floor clad in red-brown timber with big display
+#   windows, then white floor slabs that overhang the pavement, each lit
+#   along its edge by a warm LED line, glazing and slim rails set back, a
+#   rooftop storey set back again; a vertical lit "HOTEL" blade;
+# - a two-storey bar-restaurant (OSM 508221117; the LiDAR and BD TOPO have
+#   no building there, so the set had a bare earth slope): a glazed
+#   shopfront under a red awning, a glass veranda in dark frames above it,
+#   a white roof with a rail. The avenue climbs ~2 m along it (the Café
+#   Milano ramp), so it steps bay by bay.
+KJ_WEST = (-75.0, -34.0, 0.0)          # s: the bar's west end, bar | hotel, hotel | the new block
+KJ_MIR_FRONT, KJ_BAR_FRONT = 0.0, -0.6
+KJ_MIR_KEY = "BATIMENT0000000074074375"
+KJ_WHITE, KJ_REDWOOD, KJ_LED = "#f1efea", "#8b4b33", "#fff0c8"
+
+
+def kj_west(m, mntR, kd, pdk, pzk, stats):
+    """The Hôtel Miramar and the bar west of it (see KJ_WEST). Returns their
+    plans for the building mask and [(plan, floor z)] for kj_ground."""
+    F = Frame(m, KJ_A, KJ_U)
+    C = lambda h: np.array(hexrgb(h), float)
+    white, redwood, led = C(KJ_WHITE), C(KJ_REDWOOD), C(KJ_LED)
+    ochre, coping, railc, dark = C(KJ_OCHRE), C(KJ_COPING), C(KJ_RAIL), C("#3b3f3d")
+    sw, sm, se = KJ_WEST
+    # The pavement in front, metre by metre (the avenue climbs westward).
+    sa = np.arange(sw - 1.0, se + 1.01, 1.0)
+    q = np.array([F.xy(x_, 1.4) for x_ in sa])
+    zp = mntR.sample(q[:, 0], q[:, 1])
+    zp = np.where(np.isfinite(zp), zp, np.nanmedian(zp))
+    zp = ndimage.median_filter(zp, size=5)
+    zpav = lambda x_: float(np.interp(x_, sa, zp))
+    # The back line: where the ground has climbed to Avenue d'Ostende.
+    tt = np.arange(-1.0, -22.0, -0.5)
+    S, T = np.meshgrid(sa, tt, indexing="ij")
+    X = KJ_A[0] + S * F.u[0] + T * F.v[0]
+    Y = KJ_A[1] + S * F.u[1] + T * F.v[1]
+    Z = mntR.sample(X.ravel(), Y.ravel()).reshape(X.shape)
+    zo = np.nanmax(np.where(np.isfinite(Z), Z, -99), axis=1)
+    backs = np.empty(len(sa))
+    for i in range(len(sa)):
+        hi = np.nonzero(np.nan_to_num(Z[i], nan=-99) >= zo[i] - 1.2)[0]
+        backs[i] = tt[hi[0]] if len(hi) else tt[-1]
+    backs = ndimage.median_filter(backs, size=5)
+
+    def back_of(a0, a1, tf):
+        """The back wall's inner face for the stretch a0..a1: behind the
+        old slope, and clear of Ostende's promenade parapet (the circuit)."""
+        sel = (sa >= a0 - 0.5) & (sa <= a1 + 0.5)
+        tb = min(float(np.min(backs[sel])), tf - 4.5)
+        sv = np.linspace(a0, a1, 7)
+        if TRACK is not None:
+            while tb < tf - 4.0:
+                qq = np.array([F.xy(x_, tb - 1.0) for x_ in sv])
+                d_, k_ = kd.query(qq)
+                need = np.where(d_ < 15.0, pdk[k_] + 0.85, TRACK_HALF + 2.8)
+                if (track_dist(qq[:, 0], qq[:, 1]) >= need).all():
+                    break
+                tb += 0.25
+        ze = []
+        for x_ in (a0, a1):
+            qq = np.array(F.xy(x_, tb - 1.0))
+            d_, k_ = kd.query(qq)
+            ze.append(float(pzk[k_]) - 0.1 if d_ < 15.0 else float(np.interp(x_, sa, zo)))
+        return tb, ze
+
+    def back_wall(a0, a1, tb, ze, zb, ztop, col):
+        """Rendered retaining wall at the back, to 0.85 m over Ostende's
+        pavement (sloping with it) or the roof, whichever is higher."""
+        zt0, zt1 = max(ze[0] + 0.85, ztop), max(ze[1] + 0.85, ztop)
+        tw0, tw1 = tb - 1.0, tb + 0.4
+        F.quad((a0, tw0, zb), (a1, tw0, zb), (a1, tw0, zt1), (a0, tw0, zt0), col, (0, -1, 0))
+        F.quad((a0, tw1, ztop), (a1, tw1, ztop), (a1, tw1, zt1), (a0, tw1, zt0), col * 0.95, (0, 1, 0))
+        F.quad((a0, tw0 - 0.08, zt0 + 0.12), (a1, tw0 - 0.08, zt1 + 0.12), (a1, tw1 + 0.08, zt1 + 0.12),
+               (a0, tw1 + 0.08, zt0 + 0.12), coping, (0, 0, 1))
+        for t_, sg in ((tw0 - 0.08, -1), (tw1 + 0.08, 1)):
+            F.quad((a0, t_, zt0), (a1, t_, zt1), (a1, t_, zt1 + 0.12), (a0, t_, zt0 + 0.12), coping, (0, sg, 0))
+        return zt0, zt1
+
+    def slab_plan(a0, a1, t0, t1, r_w=0.0, n_arc=6):
+        """A floor slab's plan (s, t), its west front corner rounded."""
+        pts = [(a1, t0), (a1, t1)]
+        if r_w > 0:
+            for ph in np.linspace(0.0, math.pi / 2, n_arc + 1):
+                pts.append((a0 + r_w - r_w * math.sin(ph), t1 - r_w + r_w * math.cos(ph)))
+        else:
+            pts.append((a0, t1))
+        pts.append((a0, t0))
+        return pts
+
+    def slab(pts, z0, z1, col, lit=True):
+        """A white slab on a plan: top, soffit, edges; the front and
+        rounded edges carry a warm LED line just under the soffit."""
+        poly = orient(Polygon([F.xy(*p) for p in pts]).buffer(0), 1.0)
+        add_roof(m, poly, z1, col * 0.97, False)
+        add_roof(m, orient(poly, -1.0), z0, col * 0.88, False)
+        P = list(pts) + [pts[0]]
+        cs, ct = np.mean([p[0] for p in pts]), np.mean([p[1] for p in pts])
+        for a, b in zip(P[:-1], P[1:]):
+            d = np.array(b, float) - np.array(a, float)
+            Lg = float(np.hypot(*d))
+            if Lg < 1e-6:
+                continue
+            nrm = np.array([d[1], -d[0]]) / Lg
+            mid = (np.array(a) + np.array(b)) / 2
+            if np.dot(nrm, mid - (cs, ct)) < 0:
+                nrm = -nrm
+            F.quad((*a, z0), (*b, z0), (*b, z1), (*a, z1), col, (nrm[0], nrm[1], 0))
+            if lit and nrm[1] > 0.3:
+                a2, b2 = np.array(a) + nrm * 0.01, np.array(b) + nrm * 0.01
+                F.quad((*a2, z0 + 0.02), (*b2, z0 + 0.02), (*b2, z0 + 0.09), (*a2, z0 + 0.09), led,
+                       (nrm[0], nrm[1], 0), style=LAMP_HEAD)
+        return poly
+
+    def rail(a0, a1, tr, z, h=1.0):
+        F.box(a0, a1, tr - 0.04, tr + 0.04, z + h - 0.06, z + h, dark, top=True, sides="tT")
+        for x_ in np.arange(a0 + 0.1, a1, 0.12 if h < 1.2 else 0.15):
+            F.box(x_ - 0.012, x_ + 0.012, tr - 0.012, tr + 0.012, z, z + h - 0.06, dark, top=False, sides="tT")
+
+    plan, low = [], []
+    n_win = 0
+    # ---- the Hôtel Miramar ----
+    tf = KJ_MIR_FRONT
+    a0, a1 = sm, se
+    zb = zpav((a0 + a1) / 2) + 0.1
+    tb, ze = back_of(a0, a1, tf)
+    GF, FH, D = 4.0, 3.15, 1.1
+    gf_top = zb + GF
+    levels = [gf_top, gf_top + FH, gf_top + 2 * FH]            # the slabs' tops
+    roof = gf_top + 3 * FH
+    back_wall(a0, a1, tb, ze, zb - 0.6, roof, ochre)
+    plan.append(F.poly(a0, a1, tb - 1.0, tf + D))
+    low.append((F.poly(a0, a1, tb + 0.4, tf - 0.2), zb))
+    # Ground floor: the timber-clad box, display windows, the lobby's glass.
+    F.box(a0, a1, tb + 0.4, tf - 0.25, zb - 0.6, gf_top - 0.35, redwood, top=False, sides="T")
+    F.face_quad("-s", a0, tf - 0.25, tb + 0.4, zb - 0.6, roof, white)
+    for k, (w0, w1) in enumerate(((a0 + 1.2, a0 + 5.6), (a0 + 7.0, a0 + 11.4), (a0 + 12.8, a0 + 17.2),
+                                  (a0 + 18.6, a0 + 23.0))):
+        F.box(w0 - 0.12, w1 + 0.12, tf - 0.27, tf - 0.18, zb + 0.5, zb + 3.15, dark, top=False, sides="T")
+        F.glass("+t", tf - 0.18, w0, w1, zb + 0.6, zb + 3.05, k, 0, col="#55606a")
+        for mx in (w0 + (w1 - w0) / 3, w0 + 2 * (w1 - w0) / 3):
+            F.box(mx - 0.04, mx + 0.04, tf - 0.18, tf - 0.12, zb + 0.6, zb + 3.05, dark, top=False, sides="sST")
+        n_win += 1
+    F.glass("+t", tf - 0.25, a0 + 25.0, a1 - 1.5, zb + 0.05, zb + 3.3, 9, 0, col="#4a555c")     # the lobby
+    F.box(a0 + 24.6, a1 - 1.1, tf - 0.25, tf + 0.9, zb + 3.3, zb + 3.55, white)               # its canopy
+    # The vertical sign by the door: a white blade, "HOTEL" lit down it.
+    F.box(a1 - 3.0, a1 - 2.82, tf + D + 0.05, tf + D + 0.8, zb + 4.4, zb + 8.6, white)
+    for i_ in range(5):
+        zz = zb + 8.2 - i_ * 0.78
+        for sg in (-1, 1):
+            sx = a1 - 3.0 if sg < 0 else a1 - 2.82
+            sx += sg * 0.01
+            F.quad((sx, tf + D + 0.23, zz - 0.5), (sx, tf + D + 0.62, zz - 0.5), (sx, tf + D + 0.62, zz),
+                   (sx, tf + D + 0.23, zz), led, (sg, 0, 0), style=LAMP_HEAD)
+    # Two storeys behind balconies, a rooftop storey set back.
+    for i_, z0 in enumerate(levels):
+        top_ = i_ == len(levels) - 1
+        slab(slab_plan(a0, a1, tb + 0.4, tf + D, r_w=1.6), z0 - 0.38, z0, white)
+        rail(a0 + 0.6, a1 - 0.1, tf + D - 0.12, z0)
+        tg = tf - (2.2 if top_ else 0.5)
+        z1 = z0 + FH - 0.38
+        F.box(a0 + 0.3, a1, tb + 0.4, tg, z0, z1, white * 0.95, top=False, sides="T")
+        k = max(1, int(round((a1 - a0 - 0.6) / 1.5)))
+        pw = (a1 - a0 - 0.6) / k
+        for j in range(k):
+            F.glass("+t", tg, a0 + 0.3 + j * pw + 0.06, a0 + 0.3 + (j + 1) * pw - 0.06, z0 + 0.05, z1 - 0.15,
+                    20 + j, i_ + 1, col="#56626b")
+            n_win += 1
+        if top_:
+            slab(slab_plan(a0 + 1.0, a1, tb + 0.4, tg + 0.6), roof - 0.35, roof, white)
+            for x_ in np.arange(a0 + 2.0, a1 - 1.0, 4.5):
+                F.box(x_ - 0.4, x_ + 0.4, tf + D - 1.0, tf + D - 0.3, z0, z0 + 0.5, C("#5c5650"))
+                add_tree(m, *F.xy(x_, tf + D - 0.65), z0 + 0.45, 1.3, 0.45, "broad", rng_for(f"mir-{x_:.0f}"))
+    F.box(a0 + 1.0, a1, tb + 0.4, tg + 0.6, roof, roof + 0.25, white, sides="stT")              # roof upstand
+    # ---- the bar: stepped bays up the avenue ----
+    tf = KJ_BAR_FRONT
+    nb = 6
+    bw = (sm - sw) / nb
+    rnd = rng_for("kj-bar")
+    awning = C("#9b2b26")
+    frame_c = C("#34403a")
+    for b in range(nb):
+        a0, a1 = sw + b * bw, sw + (b + 1) * bw
+        zb = max(zpav(a0), zpav(a1)) + 0.1
+        tb, ze = back_of(a0, a1, tf)
+        gf_top = zb + 3.4
+        roof = gf_top + 3.0
+        back_wall(a0, a1, tb, ze, zb - 0.6, roof + 0.4, C(KJ_PALE))
+        plan.append(F.poly(a0, a1, tb - 1.0, tf + 1.5))
+        low.append((F.poly(a0, a1, tb + 0.4, tf - 0.2), zb))
+        # Shopfront: a white plinth, glass in dark frames, the fascia.
+        F.box(a0, a1, tb + 0.4, tf - 0.3, zb - 0.6, gf_top, C("#d8d2c6"), top=False, sides="T")
+        F.box(a0, a1, tf - 0.3, tf, zb - 0.6, zb + 0.55, white, sides="T")
+        k = 3
+        pw = bw / k
+        for j in range(k):
+            F.box(a0 + j * pw, a0 + j * pw + 0.1, tf - 0.3, tf, zb + 0.55, gf_top - 0.6, frame_c, top=False,
+                  sides="sST")
+            F.glass("+t", tf - 0.3, a0 + j * pw + 0.1, a0 + (j + 1) * pw, zb + 0.6, gf_top - 0.65, b * 3 + j, 0,
+                    col="#4f5b60")
+            n_win += 1
+        F.box(a0, a1, tf - 0.3, tf + 0.05, gf_top - 0.6, gf_top + 0.2, C("#6b2a22"), sides="T")    # fascia
+        # The red awning, sloping out over the pavement.
+        F.quad((a0, tf + 0.05, gf_top - 0.75), (a1, tf + 0.05, gf_top - 0.75), (a1, tf + 1.5, gf_top - 1.25),
+               (a0, tf + 1.5, gf_top - 1.25), awning, (0, 0.3, 1))
+        F.quad((a0, tf + 0.05, gf_top - 0.75), (a1, tf + 0.05, gf_top - 0.75), (a1, tf + 1.5, gf_top - 1.25),
+               (a0, tf + 1.5, gf_top - 1.25), awning * 0.7, (0, -0.3, -1))
+        F.box(a0, a1, tf + 1.48, tf + 1.52, gf_top - 1.55, gf_top - 1.25, awning * 0.9, top=False, sides="T")
+        # The veranda: glass between dark mullions, a white roof and rail.
+        F.box(a0, a1, tb + 0.4, tf - 0.15, gf_top + 0.2, roof, C("#d8d2c6"), top=False, sides="T")
+        k = max(1, int(round(bw / 1.15)))
+        pw = bw / k
+        for j in range(k):
+            F.box(a0 + j * pw - 0.05, a0 + j * pw + 0.05, tf - 0.15, tf, gf_top + 0.2, roof, frame_c, top=False,
+                  sides="sST")
+            F.glass("+t", tf - 0.15, a0 + j * pw + 0.05, a0 + (j + 1) * pw - 0.05, gf_top + 0.75, roof - 0.15,
+                    b * 6 + j, 1, col="#5d6f6a")
+            n_win += 1
+        F.box(a0, a1, tf - 0.15, tf, gf_top + 0.2, gf_top + 0.75, frame_c, top=False, sides="T")
+        F.box(a0, a1, tb + 0.4, tf + 0.25, roof, roof + 0.35, white, sides="T")
+        rail(a0 + 0.05, a1 - 0.05, tf + 0.1, roof + 0.35)
+        # The bar's west end in full; between bays only the step between
+        # their roofs.
+        if b == 0:
+            F.face_quad("-s", a0, tb + 0.4, tf + 0.25, zb - 0.6, roof + 0.35, white * 0.96)
+        if b < nb - 1:
+            zb_n = max(zpav(a1), zpav(a1 + bw)) + 0.1
+            if zb_n + 6.75 < roof + 0.35 - 0.01:
+                F.face_quad("+s", a1, tb + 0.4, tf + 0.25, zb_n + 6.4, roof + 0.35, white * 0.96)
+        if b > 0:
+            zb_p = max(zpav(a0 - bw), zpav(a0)) + 0.1
+            if zb_p + 6.75 < roof + 0.35 - 0.01:
+                F.face_quad("-s", a0, tb + 0.4, tf + 0.25, zb_p + 6.4, roof + 0.35, white * 0.96)
+        if rnd.random() < 0.6:
+            pz = rnd.uniform(a0 + 1.0, a1 - 1.0)
+            F.box(pz - 0.3, pz + 0.3, tf + 0.2, tf + 0.8, zb, zb + 0.55, C("#5c5650"))
+            add_tree(m, *F.xy(pz, tf + 0.5), zb + 0.5, rnd.uniform(1.0, 1.5), 0.4, "broad", rnd)
+    stats["kennedy_west"] = {"windows": n_win, "bar_bays": nb}
+    return plan, low
 
 
 def yc_ground(mnt):
@@ -14196,7 +14884,12 @@ def ground_z(gz, x, y):
     c, d = gz[i0 + 1, j0], gz[i0 + 1, j0 + 1]
     lo = a + fx * (b - a) + fy * (c - a)
     hi = d + (1 - fx) * (c - d) + (1 - fy) * (b - d)
-    return np.where(fx + fy <= 1, lo, hi)
+    z = np.where(fx + fy <= 1, lo, hi)
+    if MILANO is not None:
+        # (on the Café Milano corner's slab: the slab's own level)
+        zm = milano_z(x, y)
+        z = np.where(np.isfinite(zm), zm, z)
+    return z
 
 
 def road_surfaces(m, ways, pts, gz, bmask, stats):
@@ -20044,8 +20737,9 @@ def main():
         mns = mns - np.nan_to_num(mnt_f - flat, nan=0.0)
         mnt_f = flat
         PROM = ostende_setup(mnt_f)
-        global QA
+        global QA, MILANO_TERRACE
         mnt_before = mnt_f.copy()
+        MILANO_TERRACE = milano_terrace(mnt, sea)
         global _QA_PTS
         _QA_PTS = pts
         QA = quai_setup(ways, mnt_f, sea)
@@ -20056,6 +20750,8 @@ def main():
             green = (2 * o_[..., 1] - o_[..., 0] - o_[..., 2]) > 10
             chg = np.isfinite(mnt_f) & (np.nan_to_num(mnt_f) != np.nan_to_num(mnt_before))
             mns = np.where(chg & ~(green & (mns - mnt_before > 3)), mnt_f, mns)
+        global MILANO
+        MILANO = milano_setup(mnt, mnt_f, mns, sea)
     mnt_ground = mnt_f
     if TUNNEL is not None:
         timg = Image.new("L", (mnt.shape[1], mnt.shape[0]), 0)
@@ -20156,7 +20852,7 @@ def main():
     canopy = ndimage.zoom(canopy, 0.5, order=1)
     print("Fontvieille podiums…", podium_setup(ways, mnt_f))
     gm, gz = ground_mesh(kj_ground(mcb_ground(jg_ground(larvotto_ground(peche_ground(yc_ground(solarium_ground(wq_ground(
-        heliport_ground(podium_ground(mnt_ground)))))))))), sea)
+        heliport_ground(podium_ground(milano_mnt(mnt_ground))))))))))), sea)
     print("podium walls…", podium_walls(gm, bm, stats), "m")
     print("heliport…", heliport(gm, bm, ortho_hi, stats), "triangles of apron and paint")
     print("west quays…", wq_build(gm, bm, sea, stats), "m of quay wall")
@@ -20179,6 +20875,7 @@ def main():
     ostende_promenade(bm, mnt_f, stats)
     print("street features…", street_features(bm, ways, pts, mnt_f, stats))
     print("Quai Albert 1er…", quai_albert(gm, bm, tm, ways, pts, Raster(mnt_f), stats, fps), "pines")
+    print("Café Milano corner…", milano(gm, bm, tm, stats), "m of wall,", stats.get("milano_balustrade_m"), "m of balustrade")
     print("Fairmont…", fairmont(gm, bm, tm, mns, mnt_f, sea, stats), "balconies,", stats.get("fairmont_columns"), "columns,",
           stats.get("fairmont_roof_trees"), "roof trees")
     print("Place d'Armes…", place_darmes(gm, bm, tm, ways, pts, mns, mnt_f, ortho, ortho_hi, gz, fps, stats), "stalls")
