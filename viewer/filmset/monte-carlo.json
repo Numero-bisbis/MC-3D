@@ -857,7 +857,7 @@
    ]
   ]
  ],
- "triangles": 5779621,
+ "triangles": 5913027,
  "tunnel": true,
  "drive": {
   "file": "monte-carlo-drive.png",
@@ -889,7 +889,7 @@
  "roof_plants": 107,
  "levels": 1012,
  "towers": 8,
- "trees": 7109,
+ "trees": 7108,
  "yachts": 954,
  "real_floors": 274,
  "styles": [
@@ -914,7 +914,7 @@
   "ground": 1.8,
   "eave": 8.2
  },
- "landmarks": 15,
+ "landmarks": 16,
  "heracles_wings": {
   "south": {
    "base": 3.59,
@@ -990,6 +990,22 @@
   15.8,
   20.7
  ],
+ "kennedy_block": {
+  "bays": 10,
+  "storeys": [
+   3,
+   3,
+   3,
+   3,
+   3,
+   3,
+   4,
+   4,
+   4,
+   4
+  ],
+  "s1": 64.0
+ },
  "photo_facade_colours": 56,
  "photo_facade_types": 38,
  "photo_roofs": 963,
@@ -1023,7 +1039,7 @@
  "west_quay_wall_m": 3419,
  "tunnel_portals": 48,
  "road_m": 119305,
- "kerb_m": 99344,
+ "kerb_m": 99350,
  "lamps": 2717,
  "spectators": 5551,
  "sidewalk_m2": 56602,
@@ -1158,7 +1174,7 @@
   "ground": 730258,
   "roads": 359813,
   "buildings": 65480,
-  "trees": 1793498,
+  "trees": 1793450,
   "harbour": 50628,
   "photo roofs": 0
  },
