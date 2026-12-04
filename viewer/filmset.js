@@ -149,7 +149,31 @@
             vec3 upEC = normalize(czm_normal * vec3(0.0, 1.0, 0.0));
             float slope = dot(normalize(fsInput.attributes.normalEC), upEC);
             float steep = 1.0 - smoothstep(0.5, 0.74, slope);
-            if (steep > 0.0) {
+            if (steep > 0.0 && abs(a255 - 3.0) < 0.5) {
+              // Ground style 3 (build_filmset.py BUILT_ZONES): the slopes
+              // there are man-made, retaining walls between streets on two
+              // levels (Avenue J.F. Kennedy and Avenue d'Ostende), so dressed
+              // stone in staggered courses instead of bare limestone.
+              vec3 q = fsInput.attributes.positionMC * length(czm_model[0].xyz);
+              vec3 nM = normalize(cross(dFdx(q), dFdy(q)));
+              float al = abs(nM.x) > abs(nM.z) ? q.z : q.x;
+              vec2 g = vec2(al / 1.15, q.y / 0.52);
+              g.x += 0.5 * mod(floor(g.y), 2.0);
+              vec2 cell = floor(g), f = fract(g);
+              vec2 aa = max(fwidth(g) * 1.2, vec2(0.002));
+              float face = box(f, vec2(0.02, 0.05), vec2(0.98, 0.95), aa);
+              float nearW = 1.0 - smoothstep(0.08, 0.35, max(aa.x, aa.y));
+              vec3 stone = czm_srgbToLinear(vec3(0.80, 0.74, 0.63));
+              vec3 wc = stone * mix(0.86, 1.06, hash12(cell)) * mix(0.93, 1.04, vnoise(vec2(al * 0.4, q.y * 0.4)));
+              wc = mix(wc * 0.68, wc, mix(1.0, face, nearW));
+              // Rain streaks down from the coping, darker towards the foot.
+              float streak = smoothstep(0.5, 0.85, vnoise(vec2(al * 0.35, q.y * 0.02)));
+              wc = mix(wc, wc * vec3(0.78, 0.78, 0.80), streak * 0.45);
+              vec3 d = material.diffuse;
+              float veg = smoothstep(0.03, 0.08, d.g - max(d.r, d.b)) * smoothstep(0.55, 0.8, vnoise(q.xz * 0.21 + q.y * 0.13));
+              material.diffuse = mix(d, wc, steep * (1.0 - 0.5 * veg));
+              material.roughness = 0.9;
+            } else if (steep > 0.0) {
               vec3 p = fsInput.attributes.positionMC;
               vec3 d = material.diffuse;
               float veg = smoothstep(0.01, 0.05, d.g - max(d.r, d.b)) * smoothstep(0.35, 0.65, vnoise(p.xz * 0.21 + p.y * 0.13));

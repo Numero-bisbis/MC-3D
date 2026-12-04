@@ -777,6 +777,17 @@ def ground_mesh(mnt, sea):
             continue
         keep[i0:i1, j0:j1] = False
         fine.append(_detail_patch(mnt, Z, i0, i1, j0, j1))
+    for zx0, zy0, zx1, zy1 in BUILT_ZONES:
+        # The same 1 m grid where the slopes are built walls (ground style 3),
+        # leaving out whatever the 3 m grid left out there (tunnel mouths,
+        # portals' holes, the open sea) so the patch does not close them.
+        j0, j1 = int(math.ceil((zx0 - X0) / GRID)), int(math.floor((zx1 - X0) / GRID))
+        i0, i1 = int(math.ceil((Y1 - zy1) / GRID)), int(math.floor((Y1 - zy0) / GRID))
+        if j1 - j0 < 2 or i1 - i0 < 2:
+            continue
+        holes = ~keep[i0:i1, j0:j1]
+        keep[i0:i1, j0:j1] = False
+        fine.append(_detail_patch(mnt, Z, i0, i1, j0, j1, holes=holes, track_margin=2.5) + (BUILT_STYLE,))
     # The cliffs all round Le Rocher: a 1 m grid over every cell with steep
     # LiDAR ground in it (and a margin), so the faces stand up as rock and
     # do not slump into 3 m ramps.
@@ -788,8 +799,8 @@ def ground_mesh(mnt, sea):
     tris = np.concatenate([np.stack([a, cc, b], -1)[keep], np.stack([b, cc, d], -1)[keep]])
     m = Mesh()
     m.add(P, N, [255, 255, 255], GROUND, uv=uv, idx=tris)
-    for Pf, Nf, uvf, tf in fine:
-        m.add(Pf, Nf, [255, 255, 255], GROUND, uv=uvf, idx=tf)
+    for Pf, Nf, uvf, tf, *sty in fine:
+        m.add(Pf, Nf, [255, 255, 255], GROUND, uv=uvf, idx=tf, style=sty[0] if sty else None)
     # What stands on the ground (roads, lamps, the drive map) stands on
     # the esplanade's slab where there is one.
     return m, np.where(land, Zs, SEA_FLOOR)
@@ -801,7 +812,7 @@ DETAIL_ZONES = [(1055925.0, 6303100.0, 1056140.0, 6303275.0)]
 DETAIL_K = 3                         # 3 m / 3 = 1 m
 
 
-def _detail_patch(mnt, Z, i0, i1, j0, j1):
+def _detail_patch(mnt, Z, i0, i1, j0, j1, holes=None, track_margin=16.0):
     """A finer ground grid over coarse cells [i0, i1) x [j0, j1). Its edge
     nodes follow the coarse grid exactly (so there is no crack), and the
     finer LiDAR ground fades in over 6 m from the edge. Near the circuit
@@ -831,7 +842,7 @@ def _detail_patch(mnt, Z, i0, i1, j0, j1):
     wt = np.clip(edge / 6.0, 0.0, 1.0)
     if TRACK is not None:
         dtr = track_dist(Xf.ravel(), Yf.ravel()).reshape(Xf.shape)
-        wt *= np.clip((dtr - (TRACK_HALF + 16)) / 6.0, 0.0, 1.0)
+        wt *= np.clip((dtr - (TRACK_HALF + track_margin)) / 6.0, 0.0, 1.0)
     wt = np.where(np.isfinite(Zm) & (Zc > SEA_FLOOR + 1), wt, 0.0)
     Zf = Zc + wt * (np.nan_to_num(Zm, nan=0.0) - Zc)
     Zf = rampe_clamp(Xf, Yf, Zf)
@@ -842,8 +853,12 @@ def _detail_patch(mnt, Z, i0, i1, j0, j1):
     uv = np.column_stack([(Xf.ravel() - X0) / (X1 - X0), (Y1 - Yf.ravel()) / (Y1 - Y0)])
     ii = np.arange(nxf * nyf).reshape(nyf, nxf)
     a, b, cc, d = ii[:-1, :-1], ii[:-1, 1:], ii[1:, :-1], ii[1:, 1:]
-    tris = np.concatenate([np.stack([a, cc, b], -1).reshape(-1, 3), np.stack([b, cc, d], -1).reshape(-1, 3)])
-    FINE_PATCHES.append((xs[0], ys[0], st, Zf, np.ones((nyf - 1, nxf - 1), bool)))
+    kq = np.ones((nyf - 1, nxf - 1), bool)
+    if holes is not None:
+        # holes: coarse cells to leave open; each covers K x K fine quads.
+        kq = ~np.kron(holes, np.ones((K, K), bool))
+    tris = np.concatenate([np.stack([a, cc, b], -1)[kq], np.stack([b, cc, d], -1)[kq]])
+    FINE_PATCHES.append((xs[0], ys[0], st, Zf, kq))
     return P, N, uv, tris
 
 
@@ -4168,6 +4183,7 @@ def buildings(m, feats, mns, mnt, ortho, stats, facades, photo=None):
             stats["levels"] += len(levels)
     if forum:
         footprint += grimaldi_forum(m, forum, mns, mntR, photo, stats)
+    footprint += kennedy_block(m, mntR, stats, footprint)
     BAY_NOW = GROUND_R = SHOP_NOW = None
     return footprint
 
@@ -12221,6 +12237,261 @@ def yc_st(x, y):
     return d @ u, d @ v
 
 
+# ------------------------------------------------- Avenue J.F. Kennedy ----
+# Between Avenue J.F. Kennedy (the quay level, ~3 m) and Avenue d'Ostende
+# climbing above it (15-21 m), next to Le Castellara, the 2021 LiDAR caught a
+# building site: a pit down to -6 m behind hoardings (OSM landuse=construction
+# 1000930353). The generic pipeline drew it as a 15 m face of bare rock with
+# spikes. It is built now (Mapillary 2025, e.g. 1495607234952432,
+# 1052319393732198, 2953238598179571 from the avenue; 1285529226499540 from
+# Avenue d'Ostende): a low block filling the wedge between the two streets,
+# its roof terraces planted at Ostende's level behind a low ochre wall; on
+# the avenue a double-height ground floor of dark glass between piers clad in
+# vertical timber slats, then storeys of floor-to-ceiling glass behind
+# balconies with glass balustrades and dark timber slab edges, pale stone
+# panels at the bay ends. kennedy_block() builds it; kj_ground() keeps the
+# terrain under it and on its pavement out of the way.
+KJ = None
+KJ_A = (1056205.6, 6303088.5)          # the site's south-west corner (OSM), on the avenue's north kerb
+KJ_U = (0.97937, 0.20209)              # along the avenue, west to east
+KJ_FRONT = -2.3                        # t of the façade (t > 0: out to the avenue)
+KJ_S = (0.0, 64.0)                     # s extent along the avenue (to Le Castellara)
+KJ_GF = 4.6                            # double-height ground floor
+KJ_FH = 3.25                           # upper storeys
+KJ_BAY = 6.4
+KJ_PALE, KJ_TIMBER, KJ_DARK = "#e7e2d7", "#86593a", "#4b3527"
+KJ_RAIL, KJ_OCHRE, KJ_COPING = "#a7b9bc", "#d8b487", "#ebe4d4"
+# Ground style 3: the ground grid's steep faces drawn as dressed stone
+# retaining walls, not bare limestone (viewer/filmset.js). Over the strip
+# between the quay, Avenue J.F. Kennedy and the terraces of Avenue d'Ostende
+# and the Spélugues above it, every slope is a built wall; a 1 m grid
+# there so they stand up instead of sagging into 3 m ramps.
+BUILT_ZONES = [(1056138.0, 6303069.0, 1056520.0, 6303186.0)]
+BUILT_STYLE = 3
+
+
+def kj_frame_st(x, y):
+    u = np.array(KJ_U, float) / np.linalg.norm(KJ_U)
+    v = np.array([u[1], -u[0]])
+    dx, dy = np.asarray(x) - KJ_A[0], np.asarray(y) - KJ_A[1]
+    return dx * u[0] + dy * u[1], dx * v[0] + dy * v[1]
+
+
+def kj_setup(mntR):
+    """The block's back line, bay by bay: where the LiDAR ground climbs to
+    Avenue d'Ostende's level (the pit's edge), and that level; the avenue's
+    level in front."""
+    F = Frame(None, KJ_A, KJ_U)
+    s_ = np.arange(KJ_S[0], KJ_S[1] + 0.01, 0.5)
+    tt = np.arange(KJ_FRONT, -26.0, -0.5)
+    S, T = np.meshgrid(s_, tt, indexing="ij")
+    u = F.u
+    v = F.v
+    X = KJ_A[0] + S * u[0] + T * v[0]
+    Y = KJ_A[1] + S * u[1] + T * v[1]
+    Z = mntR.sample(X.ravel(), Y.ravel()).reshape(X.shape)
+    zo = np.nanmedian(np.where(np.isfinite(Z[:, -10:]), Z[:, -10:], np.nan), axis=1)    # Ostende, behind
+    zo = ndimage.median_filter(np.nan_to_num(zo, nan=float(np.nanmedian(zo))), size=9)
+    back = np.empty(len(s_))
+    for i in range(len(s_)):
+        hi = np.nonzero(np.nan_to_num(Z[i], nan=-99) >= zo[i] - 1.5)[0]
+        back[i] = tt[hi[0]] if len(hi) else tt[-1]
+    back = ndimage.median_filter(back, size=7)
+    back = np.minimum(back, KJ_FRONT - 5.0)
+    za = mntR.sample(KJ_A[0] + s_ * u[0] + 3.5 * v[0], KJ_A[1] + s_ * u[1] + 3.5 * v[1])
+    zj = float(np.nanmedian(za)) if np.isfinite(za).any() else 3.0
+    return {"s": s_, "back": back, "zo": zo, "zj": zj}
+
+
+def kj_ground(mnt):
+    """Under the block the terrain sinks below its floor, and its pavement
+    (the old hoardings' line, where the pit's rim stood) is level with the
+    avenue."""
+    if KJ is None:
+        return mnt
+    out = mnt.copy()
+    x0, y0, x1, y1 = KJ["poly"].buffer(6.0).bounds
+    c0, c1 = int((x0 - X0) / RES), int((x1 - X0) / RES)
+    r0, r1 = int((Y1 - y1) / RES), int((Y1 - y0) / RES)
+    rr, cc = np.mgrid[r0:r1, c0:c1]
+    cx, cy = cell_xy(rr.ravel(), cc.ravel())
+    sub = out[r0:r1, c0:c1].ravel()
+    ok = np.isfinite(sub)
+    ins = contains_xy(KJ["poly"], cx, cy) & ok
+    # (Level, not just capped: the old pit, 9 m deep, also fed the road's
+    # smoothed level field and sagged the avenue's kerb lane.)
+    sub[ins] = KJ["zj"] - 0.4
+    s, t = kj_frame_st(cx, cy)
+    walk = (s > KJ_S[0] - 0.5) & (s < KJ["s1"] + 0.5) & (t > KJ_FRONT - 0.2) & (t < 0.0) & ok
+    sub[walk] = KJ["zj"] + 0.12
+    out[r0:r1, c0:c1] = sub.reshape(rr.shape)
+    return out
+
+
+def kennedy_block(m, mntR, stats, fps):
+    """The block on Avenue J.F. Kennedy, bay by bay (see KJ). Returns its
+    plan for the building mask."""
+    global KJ
+    K = kj_setup(mntR)
+    F = Frame(m, KJ_A, KJ_U)
+    s_, back, zo, zj = K["s"], K["back"], K["zo"], K["zj"]
+    # Stop short of Le Castellara (and anything else already standing).
+    others = unary_union([q for q in fps if q.distance(Point(*F.xy(40.0, -8.0))) < 80]) if fps else None
+    s1 = KJ_S[1]
+    if others is not None and not others.is_empty:
+        for sv in np.arange(KJ_S[0] + 10, KJ_S[1] + 0.01, 0.5):
+            if others.contains(Point(*F.xy(sv, KJ_FRONT - 2.0))):
+                s1 = sv - 0.5
+                break
+    C = lambda h: np.array(hexrgb(h), float)
+    pale, timber, dark, railc = C(KJ_PALE), C(KJ_TIMBER), C(KJ_DARK), C(KJ_RAIL)
+    ochre, coping, soil = C(KJ_OCHRE), C(KJ_COPING), C("#6f5a43")
+    shopglass = C("#3a4248")
+    base = zj - 0.6
+    gf_top = zj + 0.12 + KJ_GF
+    nb = max(1, int(round((s1 - KJ_S[0]) / KJ_BAY)))
+    bw = (s1 - KJ_S[0]) / nb
+    rnd = rng_for("kennedy-block")
+    plan = []
+    inner = []
+    n_floors = []
+    D = 1.6                                     # balcony depth
+    tf = KJ_FRONT
+    bays = []
+    from scipy.spatial import cKDTree
+    if TRACK is not None and PROM is not None:
+        pi_ = PROM["idx"]
+        kd = cKDTree(np.column_stack([TRACK["x"][pi_], TRACK["y"][pi_]]))
+        pdk, pzk = np.asarray(PROM["pd"]), TRACK["z"][pi_]
+    else:
+        kd = cKDTree(np.array([[0.0, 0.0]]))
+        pdk, pzk = np.array([TRACK_HALF + 2.0]), np.array([0.0])
+    for b in range(nb):
+        a0, a1 = KJ_S[0] + b * bw, KJ_S[0] + (b + 1) * bw
+        sel = (s_ >= a0) & (s_ <= a1)
+        tb = float(np.min(back[sel]))           # the back wall (at the deepest edge of the old pit)
+        sv = np.linspace(a0, a1, 9)
+        if TRACK is not None:
+            # Avenue d'Ostende is the circuit (Beau Rivage): the wall stops
+            # behind its promenade's parapet and the pilasters on the
+            # parapet's outer face (ostende_promenade(): at pd .. pd + 0.75).
+            while tb < KJ_FRONT - 5.0:
+                q = np.array([F.xy(x_, tb - 1.0) for x_ in sv])
+                d_, k_ = kd.query(q)
+                need = np.where(d_ < 15.0, pdk[k_] + 0.85, TRACK_HALF + 2.8)
+                if (track_dist(q[:, 0], q[:, 1]) >= need).all():
+                    break
+                tb += 0.25
+        # Ostende's pavement just behind the wall, at each end of the bay:
+        # the lap's level there (the parapet's top is 0.95 m over it).
+        ze = []
+        for x_ in (a0, a1):
+            q = np.array(F.xy(x_, tb - 1.0))
+            d_, k_ = kd.query(q)
+            if d_ < 15.0:
+                ze.append(float(pzk[k_]) - 0.1)
+            else:
+                q = np.array([F.xy(x_, tb - 1.0 - d_) for d_ in (0.8, 1.3, 1.8, 2.3)])
+                z_ = mntR.sample(q[:, 0], q[:, 1])
+                ze.append(float(np.nanmax(z_)) if np.isfinite(z_).any() else float(np.median(zo[sel])))
+        zO = min(ze)
+        top_lim = zO - 0.7
+        n = max(1, int(math.floor((top_lim - gf_top) / KJ_FH + 0.25)))
+        roof = gf_top + n * KJ_FH
+        if roof > top_lim:
+            n -= 1
+            roof = gf_top + n * KJ_FH
+        bays.append((a0, a1, tb, ze, zO, n, roof))
+    for b, (a0, a1, tb, ze, zO, n, roof) in enumerate(bays):
+        n_floors.append(n + 1)
+        plan.append(F.poly(a0, a1, tb - 1.0, tf))
+        inner.append(F.poly(a0, a1, tb + 0.4, tf))
+        # The back wall: from below the floor up to a parapet 0.9 m over
+        # Ostende's pavement (sloping with it), rendered ochre on the
+        # street side, with a pale coping; 1 m thick so the ground's slope
+        # down into the old pit stays inside it.
+        zt0, zt1 = ze[0] + 0.85, ze[1] + 0.85
+        tw0, tw1 = tb - 1.0, tb + 0.4
+        F.quad((a0, tw0, base), (a1, tw0, base), (a1, tw0, zt1), (a0, tw0, zt0), ochre, (0, -1, 0))
+        F.quad((a0, tw1, roof), (a1, tw1, roof), (a1, tw1, zt1), (a0, tw1, zt0), ochre * 0.95, (0, 1, 0))
+        for x_, zt_, sg in ((a0, zt0, -1), (a1, zt1, 1)):
+            F.quad((x_, tw0, base), (x_, tw1, base), (x_, tw1, zt_), (x_, tw0, zt_), ochre, (sg, 0, 0))
+        cz0, cz1 = zt0 + 0.12, zt1 + 0.12
+        F.quad((a0, tw0 - 0.08, cz0), (a1, tw0 - 0.08, cz1), (a1, tw1 + 0.08, cz1), (a0, tw1 + 0.08, cz0), coping,
+               (0, 0, 1))
+        for t_, sg in ((tw0 - 0.08, -1), (tw1 + 0.08, 1)):
+            F.quad((a0, t_, zt0), (a1, t_, zt1), (a1, t_, cz1), (a0, t_, cz0), coping, (0, sg, 0))
+        # The bay's ends, pale: full height at the block's two ends; between
+        # bays only the step between their roofs.
+        for x_, face, nb_ in ((a0, "-s", b - 1), (a1, "+s", b + 1)):
+            if 0 <= nb_ < len(bays):
+                lo = bays[nb_][6]
+                if lo < roof - 0.01:
+                    F.face_quad(face, x_, max(tb, bays[nb_][2]) + 0.4, tf, lo - 0.35, roof, pale)
+            else:
+                F.face_quad(face, x_, tb + 0.4, tf, base, roof, pale)
+        # Ground floor: dark shop glass set back 1.2 m behind timber piers.
+        F.box(a0, a1, tb + 0.4, tf - 1.2, base, gf_top, pale * 0.9, top=False, sides="T")
+        for k in range(2):
+            c0_ = a0 + (k + 0.5) * bw / 2
+            F.glass("+t", tf - 1.2, c0_ - bw / 4 + 0.9, c0_ + bw / 4 - 0.9, zj + 0.12, gf_top - 0.5, b * 2 + k, 0,
+                    col="#4a555c")
+        F.face_quad("+t", tf - 1.2, a0, a1, gf_top - 0.5, gf_top, dark, out=0.01)
+        for sp in (a0 + 0.75, a1 - 0.75, (a0 + a1) / 2):
+            F.box(sp - 0.7, sp + 0.7, tf - 1.2, tf - 0.05, zj + 0.12, gf_top, timber, top=False)
+            # The slats: dark grooves every 14 cm on the pier's face.
+            for g in np.arange(sp - 0.63, sp + 0.64, 0.14):
+                F.box(g - 0.02, g + 0.02, tf - 0.06, tf - 0.03, zj + 0.3, gf_top - 0.1, timber * 0.55, top=False,
+                      sides="T")
+            # The uplight's housing at the foot.
+            F.box(sp - 0.18, sp + 0.18, tf - 0.05, tf + 0.12, zj + 0.12, zj + 0.3, C("#d7d1c3"))
+        # Storeys: a balcony slab (dark timber edge), glass balustrade,
+        # glazing set back by the balcony's depth, pale end panels.
+        for f in range(n):
+            z0 = gf_top + f * KJ_FH
+            z1 = z0 + KJ_FH
+            F.box(a0, a1, tf - D - 0.2, tf, z0 - 0.32, z0, dark)
+            F.box(a0, a1, tf - D - 0.2, tf - 0.02, z0 - 0.33, z0 - 0.3, C("#d9d4c9"), top=False, bottom=True,
+                  sides="")
+            F.box(a0, a1, tb + 0.4, tf - D, z0, z1 - 0.32, pale * 0.9, top=False, sides="T")
+            F.box(a0, a0 + 0.55, tf - D, tf - D + 0.25, z0, z1 - 0.32, pale, top=False, sides="sST")
+            F.box(a1 - 0.55, a1, tf - D, tf - D + 0.25, z0, z1 - 0.32, pale, top=False, sides="sST")
+            k = max(1, int(round((bw - 1.1) / 1.6)))
+            pw = (bw - 1.1) / k
+            for j in range(k):
+                F.glass("+t", tf - D, a0 + 0.55 + j * pw + 0.05, a0 + 0.55 + (j + 1) * pw - 0.05, z0 + 0.05,
+                        z1 - 0.4, b * 8 + j, f + 1)
+            # Balustrade: a pale glass panel on a slim dark rail.
+            F.box(a0 + 0.05, a1 - 0.05, tf - 0.08, tf - 0.02, z0, z0 + 1.02, railc, top=False, sides="tT")
+            F.box(a0 + 0.05, a1 - 0.05, tf - 0.09, tf - 0.01, z0 + 1.02, z0 + 1.07, dark)
+            # Planters in the corners of the balconies.
+            for pz in (a0 + 0.9, a1 - 0.9):
+                F.box(pz - 0.35, pz + 0.35, tf - 0.75, tf - 0.15, z0, z0 + 0.55, C("#5c5650"))
+                add_tree(m, *F.xy(pz, tf - 0.45), z0 + 0.5, rnd.uniform(0.9, 1.5), rnd.uniform(0.35, 0.5), "broad", rnd)
+        # The roof: the top balcony's slab carries on as a planted terrace
+        # back to the ochre wall, a bank of shrubs rising to it.
+        F.box(a0, a1, tb + 0.4, tf, roof - 0.32, roof, dark)
+        F.box(a0, a1, tf - D - 0.2, tf - 0.02, roof - 0.33, roof - 0.3, C("#d9d4c9"), top=False, bottom=True, sides="")
+        F.box(a0 + 0.05, a1 - 0.05, tf - 0.08, tf - 0.02, roof, roof + 1.02, railc, top=False, sides="tT")
+        F.box(a0 + 0.05, a1 - 0.05, tf - 0.09, tf - 0.01, roof + 1.02, roof + 1.07, dark)
+        bank = max(roof + 0.5, zO - 0.4)
+        bd = min(4.0, max(1.5, (tf - D) - (tb + 0.4) - 1.0))
+        F.box(a0, a1, tb + 0.4, tb + 0.4 + bd, roof, bank, soil, top=False, sides="sST")
+        F.quad((a0, tb + 0.4 + bd, bank), (a1, tb + 0.4 + bd, bank), (a1, tb + 0.4, bank), (a0, tb + 0.4, bank),
+               C("#5e7440"), (0, 0, 1))
+        for _ in range(int(bw / 1.3)):
+            sp = rnd.uniform(a0 + 0.5, a1 - 0.5)
+            tp = rnd.uniform(tb + 0.8, tb + 0.4 + bd - 0.3)
+            add_tree(m, *F.xy(sp, tp), bank, rnd.uniform(0.8, 1.9), rnd.uniform(0.5, 1.0), "broad", rnd)
+        if rnd.random() < 0.5:
+            sp = rnd.uniform(a0 + 1.5, a1 - 1.5)
+            add_tree(m, *F.xy(sp, tb + 0.4 + bd * 0.5), bank, rnd.uniform(3.0, 4.2), rnd.uniform(1.2, 1.6), "broad", rnd)
+    KJ = dict(K, poly=unary_union(inner).buffer(0), s1=s1)
+    stats["kennedy_block"] = {"bays": nb, "storeys": n_floors, "s1": round(float(s1), 1)}
+    stats["landmarks"] = stats.get("landmarks", 0) + 1
+    return [orient(q, 1.0) for q in plan]
+
+
 def yc_ground(mnt):
     """Under the club the terrain is the LiDAR's guess (it slopes from the
     quay to the road through the building): sunk below the quay floor inside
@@ -20110,8 +20381,8 @@ def main():
     canopy = ((chm > 2.5) & ~bgrow).astype(np.float32)
     canopy = ndimage.zoom(canopy, 0.5, order=1)
     print("Fontvieille podiums…", podium_setup(ways, mnt_f))
-    gm, gz = ground_mesh(mcb_ground(jg_ground(larvotto_ground(peche_ground(yc_ground(solarium_ground(wq_ground(heliport_ground(
-        podium_ground(milano_mnt(mnt_ground)))))))))), sea)
+    gm, gz = ground_mesh(kj_ground(mcb_ground(jg_ground(larvotto_ground(peche_ground(yc_ground(solarium_ground(wq_ground(
+        heliport_ground(podium_ground(milano_mnt(mnt_ground))))))))))), sea)
     print("podium walls…", podium_walls(gm, bm, stats), "m")
     print("heliport…", heliport(gm, bm, ortho_hi, stats), "triangles of apron and paint")
     print("west quays…", wq_build(gm, bm, sea, stats), "m of quay wall")
