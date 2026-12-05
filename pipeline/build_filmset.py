@@ -5362,7 +5362,12 @@ def milano_setup(mnt_raw, mnt_f, mns, sea):
         rr, cc = np.nonzero(part)
         xs, ys = cell_xy(rr, cc)
         h = RES / 2 + 0.01
-        pp = unary_union(shapely.box(xs - h, ys - h, xs + h, ys + h)).simplify(0.35)
+        pp = unary_union(shapely.box(xs - h, ys - h, xs + h, ys + h))
+        # Straight runs, not the 50 cm cells' stair steps (the wall built
+        # on them looked wobbly, Fly 2026-12-05): close and open by 1.5 m,
+        # then simplify to 0.8 m.
+        pp = pp.buffer(1.5, join_style=2).buffer(-1.5, join_style=2)
+        pp = pp.buffer(-1.5).buffer(1.5).simplify(0.8)
         pp = pp.difference(TRACK["line"].buffer(TRACK_HALF + 0.4))
         pk = [orient(q, 1.0) for q in to_polys(pp) if q.area > 10]
         polys += pk
@@ -5404,6 +5409,10 @@ def milano_setup(mnt_raw, mnt_f, mns, sea):
         near_lap = dk < TRACK_HALF + 4.0
         # Down to the road beside the lap, not lower.
         zo = np.where(near_lap, np.fmax(zo, TRACK["z"][jk] - 0.05), zo)
+        # Even heights along the wall (the LiDAR's edge cells wobble):
+        # a running mean over 7 m round the ring.
+        zi = np.where(np.isfinite(zi), zi, np.nanmedian(zi))
+        zi = ndimage.uniform_filter1d(zi, 7, mode="wrap")
         drop = np.isfinite(zo) & np.isfinite(zi) & (zi - zo > MILANO_WALL_DROP)
         # (Beside Boulevard Albert 1er, up at the roundabout's level, the
         # pavement meets the lap at a kerb: no wall.)
