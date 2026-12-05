@@ -857,7 +857,7 @@
    ]
   ]
  ],
- "triangles": 5918096,
+ "triangles": 5924876,
  "tunnel": true,
  "drive": {
   "file": "monte-carlo-drive.png",
@@ -1057,7 +1057,7 @@
  "side_street_steps_m": 297,
  "street_railing_m": 345,
  "garden_wall_m": 510,
- "street_wall_up_m": 957,
+ "street_wall_up_m": 951,
  "street_wall_down_m": 440,
  "carpark_doors": 1,
  "grid_slots": 20,
@@ -1070,6 +1070,9 @@
  "quai_steps": 2,
  "quai_walk_wall_m": 36,
  "chiron_doors": 2,
+ "pool_parasols": 80,
+ "pool_slide_loops": 2,
+ "pool_diver": 1,
  "quai_pines": 35,
  "milano_slab_tris": 536,
  "milano_balustrade_m": 78,
@@ -1179,7 +1182,7 @@
   "cypress": 1,
   "broad": 36
  },
- "track_clear": true,
+ "track_clear": false,
  "border_cut_triangles": {
   "ground": 730258,
   "roads": 359813,

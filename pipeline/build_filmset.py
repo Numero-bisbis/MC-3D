@@ -3773,7 +3773,9 @@ def buildings(m, feats, mns, mnt, ortho, stats, facades, photo=None):
                 continue            # its entrance court is built with the slab
             rnd = rng_for(key)
             pr_ = f["properties"]
-            if pr_.get("construction_legere") and float(track_dist(poly.centroid.x, poly.centroid.y)[0]) < 30:
+            on_deck = QA is not None and QA.get("deck") is not None and QA["deck"].buffer(3.0).contains(poly.centroid)
+            if pr_.get("construction_legere") and float(track_dist(poly.centroid.x, poly.centroid.y)[0]) < 30 \
+                    and not on_deck:      # (the pool's own clubhouse, Le Nautic, stays: 20 cm photo)
                 # Light structures by the circuit are Grand Prix temporaries
                 # the 2021 LiDAR caught (the shed north of the pool).
                 stats["dropped"] += 1
@@ -4681,7 +4683,7 @@ QA = None
 _QA_PTS = []                            # OSM points, for quai_setup (set in main)
 QA_CENTRE = (7.42189, 43.73505)        # by the esplanade (OSM way 941748453)
 QA_STRAIGHT = [(3080, 3320), (0, 220)]  # lap metres along Boulevard Albert 1er
-QA_ASPHALT = "#8f6658"                 # the esplanade: red-brown like the walk under the pines (Fly, 2026-11-20)
+QA_ASPHALT = "#6f6e6b"                 # the open esplanade: grey asphalt (IGN 20 cm photo after the car park; red-brown 2026-11-20 to 12-05)
 QA_WALK = "#8f6658"                    # the walk under the pines: red-brown asphalt
 QA_WALK_W = 6.0                        # m, from the boulevard's pavement edge
 QA_DECK = "#e3ddd0"                    # the pool deck: pale stone
@@ -4858,10 +4860,40 @@ def quai_setup(ways, mnt, sea):
             parts = [g for g in getattr(rest, "geoms", [rest]) if g.geom_type == "LineString" and g.length > 2]
             if parts:
                 ways[k_] = (tg, [tuple(c[:2]) for c in max(parts, key=lambda g: g.length).coords], cl)
+    deck, deck_z = quai_deck(ways, mnt, sea, terr)
     print(f"Quai Albert 1er: esplanade {terr.area:.0f} m2, retaining wall {sum(s.length for s in segs):.0f} m")
     return {"poly": terr, "zup": zup, "drop": drop_line, "low": lowR, "mask": ins, "walk": walk,
             "segs": (a[drop], b[drop], out[drop]), "kd": kd, "on": np.nonzero(on)[0],
-            "hi": hi, "zup_road": zup_road, "zup_low": zup_low}
+            "hi": hi, "zup_road": zup_road, "zup_low": zup_low, "deck": deck, "deck_z": deck_z}
+
+
+def quai_deck(ways, mnt, sea, terr):
+    """The Rainier III pool's deck (OSM sports_centre round the pool) laid
+    flat at its own level. The 2021 LiDAR has the Grand Prix grandstand
+    over the pool's south end as "ground" up to 10 m: the terrain climbed
+    out of the deck there as a lumpy sand-coloured ramp. The deck itself is
+    level at about 1.0 m NGF (LiDAR between the loungers; 20 cm photo:
+    pale stone all round the pool)."""
+    pools = [Polygon(p_).buffer(0) for tg, p_, cl in ways if cl and len(p_) > 3 and tg.get("leisure") == "swimming_pool"]
+    deck = None
+    for tg, p_, cl in ways:
+        if cl and len(p_) > 3 and tg.get("leisure") in ("sports_centre", "stadium"):
+            g = Polygon(p_).buffer(0)
+            if any(g.intersects(q) for q in pools) and g.distance(terr) < 30:
+                deck = g if deck is None else deck.union(g)
+    if deck is None:
+        return None, None
+    deck = deck.difference(terr.buffer(0.3))
+    pool = unary_union([q for q in pools if q.intersects(deck)])
+    dm = raster_mask(deck) & ~sea & ~raster_mask(pool.buffer(0.5))
+    v = mnt[dm]
+    v = v[np.isfinite(v) & (v > 0.6) & (v < 1.6)]
+    if v.size < 200:
+        return None, None
+    dz = float(np.percentile(v, 40))
+    mnt[dm] = dz
+    print(f"Rainier III pool deck: {deck.area:.0f} m2 at {dz:.2f} m")
+    return deck, dz
 
 
 def _runs(mask):
@@ -5041,6 +5073,7 @@ def quai_albert(gm, m, tm, ways, pts, mntR, stats, fps=()):
     stats["quai_steps"] = nst
     stats["quai_walk_wall_m"] = quai_walk_wall(m, terr, hi)
     stats["chiron_doors"] = quai_carpark_doors(m, pts)
+    quai_pool(m, ways, pts, mntR, fps, stats)
     # Stone pines in square planters along the boulevard (OSM trees).
     rnd = np.random.default_rng(11)
     zone = terr.buffer(3.0)
@@ -5180,6 +5213,145 @@ def quai_carpark_doors(m, pts):
         _box(m, p2[0], p2[1], u, 0.3, 0.02, zq + hd - 0.45, zq + hd + 0.05, white)
         n += 1
     return n
+
+
+def _rod(m, C, r, col, sides=8, style=None):
+    """A round tube of radius r along the 3-D polyline C (Lambert-93 x, y,
+    NGF z), open at both ends."""
+    C = np.asarray(C, float)
+    d = np.gradient(C, axis=0)
+    d /= np.linalg.norm(d, axis=1, keepdims=True) + 1e-12
+    rings = []
+    for c, dd in zip(C, d):
+        ref = np.array([0.0, 0.0, 1.0]) if abs(dd[2]) < 0.9 else np.array([1.0, 0.0, 0.0])
+        u = np.cross(ref, dd)
+        u /= np.linalg.norm(u)
+        v = np.cross(dd, u)
+        th = np.arange(sides) * 2 * np.pi / sides
+        rings.append(c[None] + np.cos(th)[:, None] * u[None] * r + np.sin(th)[:, None] * v[None] * r)
+    E = lambda q: enu_fast(q[:, 0], q[:, 1], q[:, 2])
+    col = np.asarray(col, float)
+    for i in range(len(C) - 1):
+        a, b = rings[i], rings[i + 1]
+        a2, b2 = np.roll(a, -1, 0), np.roll(b, -1, 0)
+        mid = (a + b + a2 + b2) / 4
+        ctr = (C[i] + C[i + 1]) / 2
+        want = E(mid) - E(np.repeat(ctr[None], sides, 0))
+        _quad(m, E(a), E(a2), E(b2), E(b), col, want)
+
+
+QA_LOUNGER, QA_PARASOL = "#f3f1ec", "#ece4d2"   # white loungers, cream parasols (20 cm photo)
+
+
+def quai_pool(m, ways, pts, mntR, fps, stats):
+    """The Rainier III pool's deck furniture and the Route de la Piscine's
+    landmarks: rows of loungers under cream parasols on the deck (the 20 cm
+    photo is full of them), the two white looping water slides beside the
+    diving tower (OSM attraction=water_slide) and the bronze diver on his
+    tall white plinth on the quay side of the road (OSM artwork, street
+    photos 2018)."""
+    if QA is None or QA.get("deck") is None:
+        return 0
+    deck, dz = QA["deck"], QA["deck_z"]
+    pools = [Polygon(p_).buffer(0) for tg, p_, cl in ways if cl and len(p_) > 3 and tg.get("leisure") == "swimming_pool"]
+    pool = max([q for q in pools if q.intersects(deck)], key=lambda q: q.area, default=None)
+    if pool is None:
+        return 0
+    rnd = rng_for("rainier-pool")
+    # The pool's long axis.
+    rr = shapely.minimum_rotated_rectangle(pool)
+    cc = np.asarray(rr.exterior.coords)[:4]
+    e0, e1 = cc[1] - cc[0], cc[2] - cc[1]
+    u = e0 if np.linalg.norm(e0) > np.linalg.norm(e1) else e1
+    u = u / np.linalg.norm(u)
+    v = np.array([-u[1], u[0]])
+    c0 = np.array(pool.centroid.coords[0])
+    # Keep clear: the pool's edge, the stand, the buildings, the slides and
+    # the diving tower, and the deck's own edge.
+    busy = [pool.buffer(1.6)]
+    busy += [p for p in (fps or ()) if p.intersects(deck.buffer(2.0))]
+    slides = [LineString(p_) for tg, p_, cl in ways if tg.get("attraction") == "water_slide" and len(p_) >= 2]
+    busy += [g.buffer(3.0) for g in slides]
+    busy += [Polygon(p_).buffer(2.5) for tg, p_, cl in ways if cl and len(p_) > 3 and tg.get("tower:type") == "diving"]
+    room = deck.buffer(-1.4).difference(unary_union(busy))
+    n_ = 0
+    if not room.is_empty:
+        # A grid square to the pool: parasol every 3.4 m along the pool,
+        # rows 3.0 m apart; a few gaps.
+        ext = max(deck.bounds[2] - deck.bounds[0], deck.bounds[3] - deck.bounds[1])
+        prep = shapely.prepared.prep(room)
+        for i in np.arange(-ext, ext, 3.4):
+            for j in np.arange(-ext, ext, 3.0):
+                x, y = c0 + u * (i + 1.7) + v * (j + 0.5)
+                # The whole set (1.2 m canopy, 1.9 m loungers) on the deck.
+                if not prep.contains(Point(x, y).buffer(1.25)):
+                    continue
+                if rnd.random() < 0.18:
+                    continue
+                _lv_parasol(m, x, y, dz, QA_PARASOL, QA_LOUNGER, rnd, u)
+                n_ += 1
+    stats["pool_parasols"] = n_
+    # The water slides: two white loops, one under the other, from a
+    # platform by the diving tower down into the pool's south end.
+    loops = sorted([np.asarray(p_, float) for tg, p_, cl in ways
+                    if tg.get("attraction") == "water_slide" and len(p_) > 8], key=lambda a: a[:, 0].mean())
+    nsl = 0
+    if loops:
+        white = np.array(hexrgb("#f4f4f1"))
+        rim = np.array(hexrgb("#3a8fc4"))
+        zt = dz + 6.0
+        path = []
+        for k, L in enumerate(loops):
+            z0_, z1_ = zt - 2.4 * k, zt - 2.4 * (k + 1)
+            seg = np.column_stack([L, np.linspace(z0_, z1_, len(L))])
+            path.extend(seg.tolist())
+        # Out over the pool's edge to just above the water.
+        q = pool.exterior.interpolate(pool.exterior.project(Point(*path[-1][:2])))
+        end = np.array([q.x, q.y]) + (np.array([q.x, q.y]) - np.array(path[-1][:2])) * 0.25
+        path.append([end[0], end[1], dz + 0.6])
+        path = np.array(path)
+        # Smooth the polyline a little (the OSM nodes zig-zag by ~10 cm).
+        if len(path) > 4:
+            sm = path.copy()
+            sm[1:-1] = (path[:-2] + 2 * path[1:-1] + path[2:]) / 4
+            path = sm
+        _rod(m, path, 0.45, white, sides=10)
+        _rod(m, path + [0, 0, 0.47], 0.06, rim, sides=5)
+        # Steel legs under the loops and a stair to the top.
+        for P_ in path[::4]:
+            if P_[2] - dz > 1.0:
+                _box(m, P_[0], P_[1], (1, 0), 0.14, 0.14, dz, P_[2] - 0.4, np.array(hexrgb("#c9ced3")), style=METAL)
+        top = path[0]
+        _box(m, top[0], top[1], u, 1.6, 1.6, top[2] - 0.55, top[2] - 0.4, white)
+        nsl = len(loops)
+    stats["pool_slide_loops"] = nsl
+    # The diver: a bronze figure, arms up and forward, on a tall slim white
+    # plinth standing in a low planter.
+    for (x, y), tg in pts:
+        if tg.get("tourism") != "artwork" or tg.get("name") or tg.get("artwork_type"):
+            continue
+        if pool.distance(Point(x, y)) > 40:
+            continue
+        z0 = float(np.nan_to_num(mntR.sample(np.array([x]), np.array([y]))[0], nan=dz + 0.4))
+        stone, plant = np.array(hexrgb("#ebe6da")), np.array(hexrgb("#5d7a45"))
+        bronze = np.array(hexrgb("#4f4a3f"))
+        _box(m, x, y, u, 2.6, 2.6, z0 - 0.2, z0 + 0.45, stone)
+        _box(m, x, y, u, 2.3, 2.3, z0 + 0.45, z0 + 0.62, plant)
+        _box(m, x, y, u, 0.75, 0.6, z0 + 0.45, z0 + 3.6, stone)
+        zb = z0 + 3.6
+        # Faces the harbour: away from the pool.
+        f = np.array([x, y]) - np.array(pool.centroid.coords[0])
+        f /= np.linalg.norm(f)
+        s_ = np.array([-f[1], f[0]])
+        B = lambda a, b, c: np.array([x + f[0] * a + s_[0] * b, y + f[1] * a + s_[1] * b, zb + c])
+        for k in (-1, 1):
+            _rod(m, [B(0, 0.08 * k, 0.0), B(0.02, 0.09 * k, 0.5), B(0.0, 0.1 * k, 0.95)], 0.075, bronze, 6, BRONZE)
+            _rod(m, [B(0.0, 0.18 * k, 1.45), B(0.25, 0.32 * k, 1.85), B(0.45, 0.45 * k, 2.2)], 0.05, bronze, 6, BRONZE)
+        _rod(m, [B(0, 0, 0.9), B(0.02, 0, 1.2), B(0.0, 0, 1.5)], 0.17, bronze, 8, BRONZE)
+        _ball(m, *B(0.03, 0, 1.68)[:2], B(0, 0, 1.68)[2], 0.12, bronze, BRONZE, 8, 5)
+        stats["pool_diver"] = 1
+        break
+    return n_
 
 
 QA_PINE_STEP = 11.0      # m between the pines along the boulevard (median OSM gap, street photos)
@@ -5501,7 +5673,7 @@ def milano(gm, m, tm, stats):
         # Red-brown asphalt like the esplanade's (the roads are their own
         # meshes on top; the ground map here was the photo's pale smear).
         P = enu_fast(v[:, 0], v[:, 1], z)
-        col = np.array(hexrgb(QA_ASPHALT), float)
+        col = np.array(hexrgb(QA_WALK), float)
         a_, b_, c_ = P[tri[:, 0]], P[tri[:, 1]], P[tri[:, 2]]
         fl = np.cross(b_ - a_, c_ - a_)[:, 2] < 0            # (wound to face up)
         m.tri(a_, np.where(fl[:, None], c_, b_), np.where(fl[:, None], b_, c_), col, PLAIN)
