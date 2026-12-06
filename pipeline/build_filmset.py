@@ -7698,6 +7698,8 @@ def surface_portals_setup(ways, R, Rraw):
                 continue                        # a cut-and-cover or an underpass: no hill over the mouth
             if any(np.hypot(*(e - p_["e"])) < 25 and float(u @ p_["u"]) > 0.5 for p_ in PORTALS):
                 continue                        # (a bridge's mouth, found above)
+            if esp_terrace_poly().buffer(6.0).contains(Point(*e)):
+                continue                        # under the terrace below Fort Antoine: its wall is the mouth (esplanade_pecheurs())
             l = np.array([-u[1], u[0]])
             own.append({"e": e, "u": u, "l": l, "hw": _way_w(t) / 2, "zr": zr, "name": t.get("name"),
                         "surface": True})
@@ -18252,8 +18254,10 @@ def esp_terrace_z(s, t):
 
 def esp_ground(mnt):
     """The 3 m ground grid under the terrace goes down to the car park's
-    level: the terrace is its own slab with its own retaining wall."""
-    P = esp_terrace_poly().buffer(-0.8)
+    level: the terrace is its own slab with its own retaining wall. Right
+    up to its edge (a band left at the LiDAR's 12 m threw spikes out of the
+    wall's foot), but not past its west face or onto the promenade."""
+    P = esp_terrace_poly().buffer(0.3).intersection(digue_frame().poly(19.0, 60.0, -40.0, SOL_PROM_T))
     x0, y0, x1, y1 = P.bounds
     c0, c1 = max(int((x0 - X0) / RES), 0), min(int((x1 - X0) / RES) + 1, mnt.shape[1])
     r0, r1 = max(int((Y1 - y1) / RES), 0), min(int((Y1 - y0) / RES) + 1, mnt.shape[0])
@@ -18268,9 +18272,10 @@ def esp_ground(mnt):
     # terrace's wall: car park level right up to the walls.
     F = digue_frame()
     # (the whole car park is at 2.0-2.6 m in the LiDAR; the 3 m grid's
-    # corners on the walls' tops left lumps along their feet)
+    # corners on the walls' tops left lumps along their feet, so this runs
+    # on a metre under the promenade, whose harbour wall hides it)
     low = unary_union([Polygon(ESP_LOW),
-                       F.poly(19.0, DIGUE_ROOT - 8.0, -95.0, SOL_PROM_T - 0.3).difference(esp_terrace_poly())])
+                       F.poly(19.0, DIGUE_ROOT - 8.0, -95.0, SOL_PROM_T + 1.0).difference(esp_terrace_poly())])
     x0, y0, x1, y1 = low.bounds
     c0, c1 = max(int((x0 - X0) / RES), 0), min(int((x1 - X0) / RES) + 1, mnt.shape[1])
     r0, r1 = max(int((Y1 - y1) / RES), 0), min(int((Y1 - y0) / RES) + 1, mnt.shape[0])
