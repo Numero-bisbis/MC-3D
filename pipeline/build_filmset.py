@@ -1354,7 +1354,10 @@ def paint_ground(ways, mnt, sea, bmask, canopy, ortho, shadow=None, roofs=None):
         for q in to_polys(CONDA["ped_poly"]):
             poly(np.asarray(q.exterior.coords), SW_PALE)
         for t, ln in CONDA["ped"]:
-            line(np.asarray(ln.coords), CONDA_SETT, 1.8)
+            if t.get("name") == CAROLINE:
+                line(np.asarray(ln.coords), CAROLINE_SETT, CAROLINE_SETT_W)
+            else:
+                line(np.asarray(ln.coords), CONDA_SETT, 1.8)
         if CONDA["park"] is not None:
             for q in to_polys(CONDA["park"]):
                 poly(np.asarray(q.exterior.coords), GASTAUD_PAVING)
@@ -15500,6 +15503,17 @@ CONDA_PED_W = 7.0                          # m either side of a pedestrian stree
 CONDA_SETT = "#6e5a52"
 CONDA_PLAY = "#5b8560"                     # playground rubber
 ORANGE_STREETS = ("Rue Grimaldi", "Rue Princesse Caroline")
+# Rue Princesse Caroline as in the street photos (Commons 2024, Mapillary
+# 2021): a carriageway of grey setts about 4.4 m wide down the middle
+# (some pinkish ones mixed in), a low stone step either side, pale
+# limestone slabs to the shopfronts, bitter-orange trees in stone pits,
+# black lamp posts with white globes, the cafés' white parasols out on the
+# setts, red and dark awnings over the shops.
+CAROLINE = "Rue Princesse Caroline"
+CAROLINE_SETT_W = 4.4
+CAROLINE_SETT = "#948f91"                  # = the SETT shader's reference grey (the map gives only shade)
+CAROLINE_AWNINGS = ["#a3262a", "#8c1f24", "#b5322d", "#2f3a4a", "#3b3b3b", "#e8dfc8"]
+CAROLINE_TERRACE = ("restaurant", "cafe", "bar", "fast_food", "ice_cream", "pub")
 
 
 def conda_harbour_side(ways):
@@ -15627,8 +15641,12 @@ def condamine(gm, m, tm, ways, pts, mns, mnt, ortho, gz, fps, stats):
     if CONDA["park"] is not None:
         ped = ped.difference(CONDA["park"])
     stats["conda_ped_m2"] = round(_slab(gm, ped, mntR, gz, SLAB))
-    sett = unary_union([ln.buffer(0.9, cap_style=2) for _, ln in CONDA["ped"]]).intersection(ped.buffer(-1.5))
+    sett = unary_union([ln.buffer(0.9, cap_style=2) for t, ln in CONDA["ped"]
+                        if t.get("name") != CAROLINE] or [Polygon()]).intersection(ped.buffer(-1.5))
     stats["conda_sett_m2"] = round(_slab(gm, sett, mntR, gz, None, lift=0.1))
+    car = unary_union([ln.buffer(CAROLINE_SETT_W / 2, cap_style=2) for t, ln in CONDA["ped"]
+                       if t.get("name") == CAROLINE] or [Polygon()]).intersection(ped.buffer(-0.5))
+    stats["caroline_sett_m2"] = round(_slab(gm, car, mntR, gz, SETT, lift=0.1))
     # Square Gastaud.
     n_ = 0
     if CONDA["park"] is not None:
@@ -15721,7 +15739,184 @@ def condamine(gm, m, tm, ways, pts, mns, mnt, ortho, gz, fps, stats):
             _box(m, x + ax[0] * e, y + ax[1] * e, ax, 0.06, 0.45, z - 0.05, z + 0.40, iron)
         n_b += 1
     stats["conda_benches"] = n_b
+    caroline_street(m, ways, pts, mntR, blds, placed, stats)
     return n_o
+
+
+def caroline_fronts(ways, feats):
+    """Points just outside the building fronts along Rue Princesse
+    Caroline, every 7 m each side, for the shopfront flag."""
+    lines = [LineString(p) for t, p, c in ways if t.get("name") == CAROLINE and t.get("highway") == "pedestrian"
+             and len(p) >= 2]
+    if not lines:
+        return np.zeros((0, 2))
+    zone = unary_union(lines).buffer(12.0)
+    blds = unary_union([shapely.force_2d(shape(f["geometry"])).buffer(0) for f in feats
+                        if shape(f["geometry"]).intersects(zone)])
+    out = []
+    for ln in lines:
+        for s_ in np.arange(2.0, ln.length - 1.0, 7.0):
+            a = np.array(ln.interpolate(s_).coords[0])
+            b = np.array(ln.interpolate(min(ln.length, s_ + 0.5)).coords[0])
+            u = (b - a) / (np.linalg.norm(b - a) + 1e-9)
+            nrm = np.array([-u[1], u[0]])
+            for sd in (-1.0, 1.0):
+                ray = LineString([a, a + nrm * sd * 10.0])
+                hit = ray.intersection(blds.boundary)
+                if hit.is_empty:
+                    continue
+                d_ = min(Point(a).distance(g_) for g_ in getattr(hit, "geoms", [hit]))
+                out.append(a + nrm * sd * max(0.0, d_ - 0.5))
+    return np.array(out).reshape(-1, 2)
+
+
+def caroline_street(m, ways, pts, mntR, blds, trees, stats):
+    """Rue Princesse Caroline's furniture: the stone steps along the sett
+    carriageway, lamp posts, the cafés' terraces under white parasols on the
+    setts in front of each mapped café or restaurant, and awnings over the
+    mapped shops (see CAROLINE)."""
+    lines = [ln for t, ln in CONDA["ped"] if t.get("name") == CAROLINE]
+    if not lines:
+        return
+    from shapely.ops import linemerge
+    ln = linemerge(unary_union(lines))
+    ln = max(getattr(ln, "geoms", [ln]), key=lambda g_: g_.length)
+    L = ln.length
+    rnd = np.random.default_rng(83)
+    C = lambda h: np.array(hexrgb(h), float)
+    stone, iron, globe = C("#ddd5c6"), C("#1f2321"), C("#f4f2ea")
+    near_bld = blds.buffer(0.3)
+
+    def frame(s_):
+        a = np.array(ln.interpolate(max(0.0, s_ - 0.5)).coords[0])
+        b = np.array(ln.interpolate(min(L, s_ + 0.5)).coords[0])
+        u = (b - a) / (np.linalg.norm(b - a) + 1e-9)
+        return np.array(ln.interpolate(s_).coords[0]), u, np.array([-u[1], u[0]])
+
+    def z_at(x, y):
+        z = float(mntR.sample(np.array([x]), np.array([y]))[0])
+        return z + 0.08 if np.isfinite(z) else None
+
+    def free(q, r):
+        return not near_bld.contains(Point(*q)) and not near_bld.intersects(Point(*q).buffer(r)) and \
+            off_track(q[0], q[1], 2.0)
+
+    # The low stone step along each side of the carriageway, in 1 m stones.
+    n_k = 0
+    for s_ in np.arange(1.0, L - 1.0, 1.0):
+        c, u, nrm = frame(s_ + 0.5)
+        for sd in (-1, 1):
+            q = c + nrm * sd * (CAROLINE_SETT_W / 2 + 0.15)
+            if not free(q, 0.2):
+                continue
+            z = z_at(*q)
+            if z is not None:
+                # (Top 0.2 m over the map ground: the slabs sit on the
+                # coarse ground grid, up to ~0.1 m above it on the slope.)
+                _box(m, q[0], q[1], u, 1.0, 0.3, z - 0.25, z + 0.2, stone)
+                n_k += 1
+    # Lamp posts: black, a white globe, every 16 m on alternate sides.
+    n_l = 0
+    for k, s_ in enumerate(np.arange(6.0, L - 3.0, 16.0)):
+        c, u, nrm = frame(s_)
+        for off in (5.0, 4.2, 3.6):
+            q = c + nrm * (off if k % 2 else -off)
+            if free(q, 0.6) and (not trees or min(np.hypot(tx - q[0], ty - q[1]) for tx, ty in trees) > 1.8):
+                break
+        else:
+            continue
+        z = z_at(*q)
+        if z is None:
+            continue
+        _box(m, q[0], q[1], u, 0.32, 0.32, z, z + 0.5, iron)
+        _box(m, q[0], q[1], u, 0.12, 0.12, z + 0.5, z + 3.6, iron)
+        _ball(m, q[0], q[1], z + 3.9, 0.28, globe, 7)
+        n_l += 1
+    # Café terraces: white square parasols on the setts before each café
+    # or restaurant, two tables under each, white chairs.
+    cafes = [(np.asarray(xy, float), t) for xy, t in pts if t.get("amenity") in CAROLINE_TERRACE
+             and ln.distance(Point(*xy)) < 13.0]
+    cloth, chair, pole = C("#f6f3ec"), C("#efece4"), C("#c9c4ba")
+    n_p, used = 0, []
+    for xy, t in cafes:
+        s_ = ln.project(Point(*xy))
+        if s_ < 3.0 or s_ > L - 3.0:
+            continue
+        c, u, nrm = frame(s_)
+        sd = 1.0 if float((xy - c) @ nrm) > 0 else -1.0
+        for ds in (-1.4, 1.4):
+            q = c + u * ds + nrm * sd * 0.9
+            if any(np.hypot(*(q - o)) < 2.4 for o in used) or not free(q, 1.2):
+                continue
+            z = z_at(*q)
+            if z is None:
+                continue
+            used.append(q)
+            H = 1.15
+            _box(m, q[0], q[1], u, 0.07, 0.07, z, z + 2.45, pole)
+            sq = orient(Polygon([q + u * H + nrm * H, q - u * H + nrm * H, q - u * H - nrm * H,
+                                 q + u * H - nrm * H]), 1.0)
+            add_cap(m, sq, z + 2.2, 0.35, cloth, PLAIN)
+            add_roof(m, orient(sq, -1.0), z + 2.2, cloth * 0.8, False)
+            for k in (-0.55, 0.55):
+                tq = q + u * k
+                _box(m, tq[0], tq[1], u, 0.6, 0.6, z + 0.72, z + 0.75, cloth)
+                _box(m, tq[0], tq[1], u, 0.06, 0.06, z, z + 0.72, iron)
+                for ch in (-0.5, 0.5):
+                    r = tq + nrm * ch
+                    _box(m, r[0], r[1], u, 0.4, 0.4, z + 0.42, z + 0.46, chair)
+                    r2 = tq + nrm * (ch * 1.45)
+                    _box(m, r2[0], r2[1], u, 0.4, 0.05, z, z + 0.85, chair)
+            n_p += 1
+    # Awnings over the shops: on the wall nearest each mapped shop, about
+    # 3.6 m wide, sloping out 1.4 m from 3.1 m up.
+    def is_shop(t):
+        return ("shop" in t and t["shop"] != "no") or t.get("amenity") in SHOP_AMENITY or t.get("office") in SHOP_OFFICE
+    shops = [np.asarray(xy, float) for xy, t in pts if is_shop(t) and ln.distance(Point(*xy)) < 13.0]
+    walls = [q for q in to_polys(blds) if q.distance(ln) < 12.0]
+    n_a, done = 0, []
+    for p_ in shops:
+        best = None
+        for q in walls:
+            r = np.asarray(orient(q, 1.0).exterior.coords)
+            for a, b in zip(r[:-1], r[1:]):
+                Lw = float(np.linalg.norm(b - a))
+                if Lw < 4.0:
+                    continue
+                u = (b - a) / Lw
+                out = np.array([u[1], -u[0]])
+                mid = (a + b) / 2
+                if ln.distance(Point(*(mid + out * 3.0))) > ln.distance(Point(*mid)) - 1.0:
+                    continue                     # not facing the street
+                t_ = float((p_ - a) @ u)
+                if not -1.0 <= t_ <= Lw + 1.0:
+                    continue
+                d_ = abs(float((p_ - a) @ out))
+                if best is None or d_ < best[0]:
+                    best = (d_, a, u, out, min(max(t_, 2.0), Lw - 2.0))
+        if best is None or best[0] > 6.0:
+            continue
+        _, a, u, out, t_ = best
+        c = a + u * t_
+        if any(np.hypot(*(c - o)) < 3.0 for o in done):
+            continue
+        done.append(c)
+        z = z_at(*(c + out * 0.8))
+        if z is None:
+            continue
+        col = C(CAROLINE_AWNINGS[int(rnd.integers(len(CAROLINE_AWNINGS)))])
+        w0, w1 = c - u * 1.8, c + u * 1.8
+        quad = np.array([w0 + out * 0.05, w1 + out * 0.05, w1 + out * 1.4, w0 + out * 1.4])
+        zz = z + 3.1 - 0.4 * np.array([0.0, 0.0, 1.0, 1.0])
+        P = enu_fast(quad[:, 0], quad[:, 1], zz)
+        m.tri(P[[0]], P[[1]], P[[2]], col, PLAIN)
+        m.tri(P[[0]], P[[2]], P[[3]], col, PLAIN)
+        m.tri(P[[0]], P[[2]], P[[1]], col * 0.7, PLAIN)
+        m.tri(P[[0]], P[[3]], P[[2]], col * 0.7, PLAIN)
+        fr = orient(Polygon([w0 + out * 1.4, w1 + out * 1.4, w1 + out * 1.45, w0 + out * 1.45]), 1.0)
+        add_walls(m, fr, z + 2.4, z + 2.7, z, 100, col * 0.9, PLAIN)
+        n_a += 1
+    stats["caroline"] = {"steps_m": n_k, "lamps": n_l, "parasols": n_p, "awnings": n_a}
 
 
 def street_features(m, ways, pts, mnt, stats):
@@ -22464,6 +22659,13 @@ def main():
         # From the square down to where the gardens begin.
         ALLEE_FRONT = shapely.ops.substring(al_, 24.0, al_.length)
     print("real shops:", len(SHOPS["pts"]), "points,", len(SHOPS["areas"]), "areas")
+    if True:
+        # Rue Princesse Caroline is shops and cafés from end to end at street
+        # level (street photos); the map has only some of them.
+        fr_ = caroline_fronts(ways, json.load(open(RAW / "bdtopo.json"))["features"])
+        if len(fr_):
+            SHOPS["pts"] = np.vstack([SHOPS["pts"], fr_])
+            print("Rue Princesse Caroline shopfronts:", len(fr_))
     # Yachts moored against a quay merge with it in the LiDAR terrain. The
     # OpenStreetMap coastline follows the quays, so anything outside it is sea.
     land = coast_land(ways, sea)
