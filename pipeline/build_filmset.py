@@ -795,7 +795,17 @@ def ground_mesh(mnt, sea):
     if M is not None:
         M &= keep
         keep &= ~M
-        fine.append(_detail_mask_patch(mnt, Z, M))
+        # Round the north-east tip and along the north face the rock is a
+        # darker grey limestone (Mapillary 2017-2019): its own ground style
+        # (ROCK_GREY) for the viewer's cliff shader.
+        ii, jj = np.mgrid[0:M.shape[0], 0:M.shape[1]]
+        gx, gy = X0 + (jj + 0.5) * GRID, Y1 - (ii + 0.5) * GRID
+        nx0, ny0, nx1, ny1 = NE_TIP_BOX
+        ne = (gx > nx0 - 100.0) & (gx < nx1) & (gy > ny0 + 40.0) & (gy < ny1)
+        if (M & ne).any():
+            fine.append(_detail_mask_patch(mnt, Z, M & ne) + (ROCK_GREY,))
+        if (M & ~ne).any():
+            fine.append(_detail_mask_patch(mnt, Z, M & ~ne))
     tris = np.concatenate([np.stack([a, cc, b], -1)[keep], np.stack([b, cc, d], -1)[keep]])
     m = Mesh()
     m.add(P, N, [255, 255, 255], GROUND, uv=uv, idx=tris)
@@ -863,6 +873,7 @@ def _detail_patch(mnt, Z, i0, i1, j0, j1, holes=None, track_margin=16.0):
 
 
 ROCHER_FINE_BOX = (1055890.0, 6302230.0, 1056720.0, 6302700.0)
+ROCK_GREY = 4                        # GROUND style: the grey limestone of the Rock's north-east tip (filmset.js)
 ROAD_FOOT = None      # the carriageways (buffered), for the fine ground patches (set in main)
 FINE_PATCHES = []     # (x0, y0, step, Z, kept quads) of each 1 m ground patch, for ground_z_fine()
 _ROAD_FIELD = None
@@ -1191,6 +1202,16 @@ def paint_ground(ways, mnt, sea, bmask, canopy, ortho, shadow=None, roofs=None):
     ImageDraw.Draw(rz).polygon(xy(np.asarray(PECHE_DECK.buffer(-1.5).exterior.coords)), fill=0)   # the garden's own beds
     rk = ImageChops.multiply(st_.point(lambda v: min(255, int(v * 2.2))), rz)
     img = Image.composite(Image.new("RGB", (S, S), tuple(hexrgb("#b5ab97"))), img, rk)
+    # Round the north-east tip and along the north face over Avenue de la
+    # Quarantaine the rock is a darker grey limestone, weathered and
+    # streaked (Mapillary 2017-2019 from the road and from Fort Antoine),
+    # not the pale cream of the sunny south face.
+    rn = Image.new("L", (S, S), 0)
+    nx0, ny0, nx1, ny1 = NE_TIP_BOX
+    ImageDraw.Draw(rn).rectangle([(nx0 - 100.0 - X0) * px, (Y1 - ny1) * px, (nx1 - X0) * px, (Y1 - ny0 - 40.0) * px],
+                                 fill=255)
+    rn = ImageChops.multiply(rn.filter(ImageFilter.GaussianBlur(14)), rk)
+    img = Image.composite(Image.new("RGB", (S, S), tuple(hexrgb("#a09a8d"))), img, rn)
     d = ImageDraw.Draw(img)
     # Squares and pedestrian areas.
     for t, pts, closed in ways:
@@ -4972,9 +4993,10 @@ def quai_ground(X, Y, Z):
     return Zm, Zs
 
 
-def _stairs(m, a, b, za, zb, w, col, side_col):
+def _stairs(m, a, b, za, zb, w, col, side_col, zbot=None):
     """A straight flight from a (za) down to b (zb), w wide, solid to the
-    ground below, with a low stone wall on each side."""
+    ground below (or down to zbot), with a low stone wall on each side."""
+    zbot = min(za, zb) - 0.5 if zbot is None else zbot
     a, b = np.asarray(a, float), np.asarray(b, float)
     L = float(np.linalg.norm(b - a))
     ax = (b - a) / L
@@ -4982,13 +5004,13 @@ def _stairs(m, a, b, za, zb, w, col, side_col):
     for k in range(n):
         c = a + ax * L * (k + 0.5) / n
         z1 = za + (zb - za) * (k + 0.5) / n + 0.08
-        _box(m, c[0], c[1], ax, L / n + 0.02, w, min(za, zb) - 0.5, z1, col)
+        _box(m, c[0], c[1], ax, L / n + 0.02, w, zbot, z1, col)
     sd = np.array([-ax[1], ax[0]])
     for s in (-1, 1):
         for k in range(n):
             c = a + ax * L * (k + 0.5) / n + sd * s * (w / 2 + 0.15)
             z1 = za + (zb - za) * (k + 0.5) / n + 0.9
-            _box(m, c[0], c[1], ax, L / n + 0.02, 0.3, min(za, zb) - 0.5, z1, side_col)
+            _box(m, c[0], c[1], ax, L / n + 0.02, 0.3, zbot, z1, side_col)
 
 
 def _quad(m, p0, p1, p2, p3, col, want):
@@ -7697,6 +7719,8 @@ def surface_portals_setup(ways, R, Rraw):
                 continue                        # a cut-and-cover or an underpass: no hill over the mouth
             if any(np.hypot(*(e - p_["e"])) < 25 and float(u @ p_["u"]) > 0.5 for p_ in PORTALS):
                 continue                        # (a bridge's mouth, found above)
+            if esp_terrace_poly().buffer(6.0).contains(Point(*e)):
+                continue                        # under the terrace below Fort Antoine: its wall is the mouth (esplanade_pecheurs())
             l = np.array([-u[1], u[0]])
             own.append({"e": e, "u": u, "l": l, "hw": _way_w(t) / 2, "zr": zr, "name": t.get("name"),
                         "surface": True})
@@ -12079,9 +12103,10 @@ def fort_antoine(m, gm, mntR, stats):
     # The floor: a gravel arena.
     F.cone(0.0, 0.0, floor_, R - 0.7, 0.0, np.array(hexrgb("#cbbfa6")), n=32, kind=PLAIN)
     # Stone tiers round the south half, a low stage on the north.
-    for k in range(4):
-        r0, r1 = R - 0.7 - (k + 1) * 0.85, R - 0.7 - k * 0.85
-        z = floor_ + (4 - k) * 0.42
+    # (six rows, as in the theatre's photos: Mapillary 2017 463150904759461)
+    for k in range(6):
+        r0, r1 = R - 0.7 - (k + 1) * 0.8, R - 0.7 - k * 0.8
+        z = floor_ + (6 - k) * 0.36
         p0, _ = F._ring_pts(0.0, 0.0, r0, 14, math.pi * 1.05, math.pi * 1.95)
         p1, th2 = F._ring_pts(0.0, 0.0, r1, 14, math.pi * 1.05, math.pi * 1.95)
         for i in range(14):
@@ -13161,8 +13186,8 @@ QANT_PORT_ROOF = 10.1                             # m NGF: its roof pitch (LiDAR
 
 def qant_port_building(m, poly, mntR, stats):
     """The port building at the east end of the quay (2018): dark timber
-    cladding, a glazed upper band, and on its roof an artificial-grass
-    five-a-side pitch inside tall ball nets (20 cm photo)."""
+    cladding, a glazed upper band, and on its roof a children's playground
+    on artificial grass behind glass balustrades."""
     C = lambda h: np.array(hexrgb(h), float)
     timber, dark, white = C("#5d4636"), C("#2b2c2e"), C("#f2f2ee")
     turf = C("#3d7d3c")
@@ -13187,34 +13212,72 @@ def qant_port_building(m, poly, mntR, stats):
         Fw.box(-0.05, L + 0.05, -0.05, 0.25, zt - 0.6, zt + 0.35, dark)
         A_.append(Fw.xy(0.0, -0.3))
         B_.append(Fw.xy(L, -0.3))
-    add_roof(m, poly, zt, turf * 0.9, False)
-    # The pitch on the roof, in the quay's frame (s 323..349, q 8.5..19).
+    # The roof is a children's playground (Mapillary 2017 from Fort Antoine,
+    # 737518463599144; 20 cm photo): bright artificial grass with the play
+    # structures on the side toward the Fort, a salmon running path curving
+    # across it, darker grass beyond it toward the water, a long rounded
+    # skylight, a small dark-brown room with two doors in the east corner,
+    # glass balustrades all round. (It was drawn as a five-a-side pitch
+    # inside tall ball nets: there are no goals, lines or nets.)
     F = qant_frame(m)
-    s0, s1, q0, q1 = 323.5, 348.5, 8.5, 19.0
+    Fq = qant_frame()
+    SQ = lambda pts_: orient(Polygon([Fq.xy(a, -b) for a, b in pts_]), 1.0)
     zl = zt + 0.04
-    for k in range(6):
-        a, b = s0 + k * (s1 - s0) / 6, s0 + (k + 1) * (s1 - s0) / 6
-        F.quad((a, -q0, zl), (b, -q0, zl), (b, -q1, zl), (a, -q1, zl), turf * (1.0 if k % 2 else 0.9), (0, 0, 1))
-    w = 0.1
-    for a0, b0, a1, b1 in ((s0, q0, s1, q0), (s0, q1, s1, q1)):
-        F.quad((a0, -(b0 - w), zl + 0.01), (a1, -(b1 - w), zl + 0.01), (a1, -(b1 + w), zl + 0.01), (a0, -(b0 + w), zl + 0.01),
-               white, (0, 0, 1))
-    for a0 in (s0, (s0 + s1) / 2, s1):
-        F.quad((a0 - w, -q0, zl + 0.01), (a0 + w, -q0, zl + 0.01), (a0 + w, -q1, zl + 0.01), (a0 - w, -q1, zl + 0.01),
-               white, (0, 0, 1))
-    for e, sg in ((s0, 1), (s1, -1)):
-        qm = (q0 + q1) / 2
-        F.box(e, e + sg * 0.08, -(qm + 1.5), -(qm + 1.4), zl, zl + 2.0, white)
-        F.box(e, e + sg * 0.08, -(qm - 1.4), -(qm - 1.5), zl, zl + 2.0, white)
-        F.box(e, e + sg * 0.08, -(qm + 1.5), -(qm - 1.5), zl + 1.92, zl + 2.0, white)
-    # Ball nets round the roof's edge on tall white poles.
+    light, darkg, salmon = C("#5aa04a"), C("#3f7b3d"), C("#d9906e")
+    arc = [(312.0, 17.6), (316.6, 16.8), (324.0, 15.5), (331.2, 13.2), (336.0, 10.0), (339.5, 6.6), (342.5, 3.0),
+           (344.4, -0.5), (347.8, -5.9), (352.0, -9.0)]
+    far = SQ(arc + [(356.0, -9.0), (356.0, 26.0), (312.0, 26.0)]).intersection(poly)
+    band = LineString([Fq.xy(a, -b) for a, b in arc]).buffer(1.0, cap_style=2).intersection(poly)
+    near = poly.difference(far).difference(band)
+    # (pieces cut by the path: pulled apart and simplified, or Triangle
+    # loops on their shared corners and eats all the memory)
+    for g_, col_, dz in ((near, light, 0.0), (far, darkg, 0.0), (band, salmon, 0.015)):
+        g_ = g_.buffer(-0.05, join_style=2).buffer(0.0).simplify(0.05)
+        for q_ in _safe_pieces(g_):
+            add_roof(m, q_, zt + dz, col_, False)
+    # The skylight: a long low box with a rounded top.
+    s0, s1, q0, q1 = 325.5, 342.5, 2.4, 4.8
+    grey = C("#d9dcdc")
+    F.box(s0, s1, -q1, -q0, zl, zl + 0.5, grey)
+    qm, rq = (q0 + q1) / 2, (q1 - q0) / 2
+    for i in range(6):
+        a0, a1 = math.pi * i / 6, math.pi * (i + 1) / 6
+        F.quad((s0, -(qm + rq * math.cos(a0)), zl + 0.5 + 0.5 * rq * math.sin(a0)),
+               (s1, -(qm + rq * math.cos(a0)), zl + 0.5 + 0.5 * rq * math.sin(a0)),
+               (s1, -(qm + rq * math.cos(a1)), zl + 0.5 + 0.5 * rq * math.sin(a1)),
+               (s0, -(qm + rq * math.cos(a1)), zl + 0.5 + 0.5 * rq * math.sin(a1)), grey * 1.04,
+               (0, -math.cos((a0 + a1) / 2), math.sin((a0 + a1) / 2)))
+    # The small room in the east corner: dark-brown cladding, two white doors.
+    rs0, rs1, rq0, rq1 = 338.5, 348.0, -7.4, -4.2
+    F.box(rs0, rs1, -rq1, -rq0, zl, zl + 2.7, timber * 0.85)
+    F.box(rs0 - 0.15, rs1 + 0.15, -rq1 - 0.15, -rq0 + 0.15, zl + 2.7, zl + 2.85, dark)
+    for sd in (341.0, 344.5):
+        F.box(sd, sd + 0.95, -rq1 - 0.04, -rq1, zl + 0.05, zl + 2.1, white * 0.95, top=False, sides="t")
+    # Play structures on the bright grass: a tower with a slide, a fire
+    # engine, two spring riders.
+    blue, yel, grn, red = C("#2f6fb5"), C("#e8c13a"), C("#57a84a"), C("#c8372d")
+    ts, tq = 329.0, -3.0
+    for ds in (0.0, 1.6):
+        for dq in (0.0, 1.6):
+            _cyl(m, *F.xy(ts + ds, -(tq + dq)), zl, zl + 2.6, 0.06, blue, 6)
+    F.box(ts - 0.1, ts + 1.7, -(tq + 1.7), -(tq - 0.1), zl + 1.2, zl + 1.3, yel)
+    F.box(ts - 0.15, ts + 1.75, -(tq + 1.75), -(tq - 0.15), zl + 2.6, zl + 3.2, grn)
+    F.cone(ts + 0.8, -(tq + 0.8), zl + 3.2, 1.25, 0.8, red, n=4, kind=PLAIN)
+    F.quad((ts + 1.7, -(tq + 0.4), zl + 1.3), (ts + 1.7, -(tq + 1.2), zl + 1.3), (ts + 4.2, -(tq + 1.2), zl + 0.2),
+           (ts + 4.2, -(tq + 0.4), zl + 0.2), yel, (0.4, 0, 1))
+    es, eq = 334.5, -8.5
+    F.box(es, es + 3.2, -(eq + 1.4), -eq, zl, zl + 1.0, red)
+    F.box(es, es + 1.2, -(eq + 1.4), -eq, zl + 1.0, zl + 1.8, red * 0.95)
+    F.box(es + 0.1, es + 1.1, -(eq + 1.45), -(eq - 0.05), zl + 1.25, zl + 1.65, C("#9fc3d6"))
+    F.box(es + 1.4, es + 3.0, -(eq + 1.2), -(eq + 0.2), zl + 1.0, zl + 1.15, blue)
+    for sp, qp, col_ in ((322.0, -1.0, grn), (324.0, 1.0, yel)):
+        _cyl(m, *F.xy(sp, -qp), zl, zl + 0.45, 0.08, C("#555555"), 6)
+        F.box(sp - 0.4, sp + 0.4, -(qp + 0.18), -(qp - 0.18), zl + 0.45, zl + 0.95, col_)
+    # Glass balustrades round the roof's edge.
     if A_:
         A_, B_ = np.array(A_), np.array(B_)
-        railing(m, A_, B_, np.full(len(A_), zt), "#1d2422", h=1.2)
-        railing(m, A_, B_, np.full(len(A_), zt + 1.2), "#4a4f4c", h=3.4)
-        for p_ in A_:
-            _cyl(m, p_[0], p_[1], zt, zt + 4.7, 0.06, white, 6)
-    stats["qant_port_roof_pitch"] = 1
+        railing(m, A_, B_, np.full(len(A_), zt), "#d7e6e8", h=1.15)
+    stats["qant_port_roof_playground"] = 1
     return poly
 
 
@@ -14847,12 +14910,15 @@ def ne_steps(m, lines, mntR):
             za, zb = mntR.sample(np.array([a[0], b[0]]), np.array([a[1], b[1]]))
             if not (np.isfinite(za) and np.isfinite(zb)) or abs(za - zb) < 0.25:
                 continue
-            _stairs(m, a, b, float(za), float(zb), 1.6, tread, wall)
+            # (over the Esplanade des Pêcheurs' yard the ground is lowered
+            # to the car park: the flight stands solid down to it)
+            low = Polygon(ESP_LOW).buffer(2.0).intersects(LineString([a, b]))
+            _stairs(m, a, b, float(za), float(zb), 1.6, tread, wall, zbot=ESP_CARPARK_Z - 0.4 if low else None)
             n_ += 1
     return n_
 
 
-def ne_scrub(m, mns, mnt, ortho_hi, bmask, ways, stats, step=3.2):
+def ne_scrub(m, mns, mnt, ortho_hi, bmask, ways, stats, step=2.5):
     """The maquis on the north-east tip's slopes (round Fort Antoine, under
     the prison, down to the sea road): the 20 cm photo is dark green there
     and the LiDAR sees low growth (0.4-6 m), where the set showed bare,
@@ -14869,7 +14935,8 @@ def ne_scrub(m, mns, mnt, ortho_hi, bmask, ways, stats, step=3.2):
                        [LineString(p_).buffer(1.5) for t, p_, c in ways
                         if t.get("highway") in ("footway", "steps", "path", "pedestrian", "service") and not c
                         and len(p_) >= 2 and LineString(p_).intersects(box(x0, y0, x1, y1))] +
-                       [Point(*FORT_C).buffer(15.0)] or [Polygon()])
+                       [Point(*FORT_C).buffer(15.0), Polygon(ESP_YARD).buffer(3.0),
+                        digue_frame().poly(19.0, DIGUE_ROOT, -95.0, SOL_PROM_T)] or [Polygon()])
     keep = shapely.prepared.prep(keep)
     rnd = np.random.default_rng(71)
     leaf = [np.array(hexrgb(c_), float) for c_ in ("#3f5a2c", "#4b6634", "#56703a", "#5d6b3b")]
@@ -14888,7 +14955,11 @@ def ne_scrub(m, mns, mnt, ortho_hi, bmask, ways, stats, step=3.2):
                 continue
             px = hi[min(int((y1 - yy) * k), hi.shape[0] - 1), min(int((xx - x0) * k), hi.shape[1] - 1)]
             # (the maquis is dark and grey-green in the photo, hardly greener than the rock)
-            if not (px[1] >= px[0] * 0.97 and px[1] >= px[2] and px.sum() < 400):
+            # (in the north face's shade the photo is dark and blue-tinted:
+            # dark pixels count as growth unless they are plainly grey rock)
+            green = px[1] >= px[0] * 0.97 and px[1] >= px[2] and px.sum() < 400
+            shade = px.sum() < 210 and px[1] >= px[0] * 0.95 and px[1] >= px[2] * 0.85
+            if not (green or shade):
                 continue
             if keep.contains(Point(xx, yy)):
                 continue
@@ -18114,7 +18185,6 @@ DIGUE_TERMINAL_ROOF = "#8e5446"
 # shows. Levels from the LiDAR terrain model.
 DIGUE_PAINT = [
     ((22.0, 140.0, -95.0, -11.0), "#6d6f72"),      # the car park, the boat yard and the Quai Rainier loop's asphalt
-    ((20.0, 40.0, -20.0, -9.0), "#9b6a58"),        # the terrace with round planters under the Fort
     ((-4.0, 144.0, -9.0, 15.0), "#a9a7a1"),       # the Solarium (under its concrete, see solarium())
 ]
 
@@ -18170,7 +18240,8 @@ def digue_zone():
     """The breakwater and the abutment's decks (no LiDAR trees, no lawn)."""
     F = digue_frame()
     return unary_union([F.poly(DIGUE_ROOT - 2.0, DIGUE_END + 1.0, DIGUE_HARBOUR - 0.5, 0.5),
-                        F.poly(26.0, 142.0, -11.0, 15.0), F.poly(-5.0, 146.0, -12.5, 16.0)])
+                        F.poly(26.0, 142.0, -11.0, 15.0), F.poly(-5.0, 146.0, -12.5, 16.0),
+                        esp_terrace_poly().buffer(0.5), Polygon(ESP_YARD)])
 
 
 def sol_prom_z(s):
@@ -18202,6 +18273,8 @@ def digue_paint(poly, line):
     F = digue_frame()
     for (s0, s1, t0, t1), col in DIGUE_PAINT:
         poly(np.asarray(F.poly(s0, s1, t0, t1).exterior.coords), col)
+    # The terrace under the Fort (esplanade_pecheurs()): red-brown pavers.
+    poly(np.asarray(esp_terrace_poly().exterior.coords), ESP_PAVE)
     # The car park's bays: white lines across two rows (20 cm photo).
     for (t0, t1), (sa, sb) in DIGUE_BAYS:
         for s in np.arange(sa, sb + 0.1, 2.5):
@@ -18423,6 +18496,186 @@ def digue_footprint():
     """The breakwater's plan, for the building mask (no trees or lawn on it)."""
     F = digue_frame()
     return orient(F.poly(DIGUE_ROOT, DIGUE_END, DIGUE_HARBOUR, 0.0), 1.0)
+
+
+# The Esplanade des Pêcheurs: the open ground at the Rock's north-east
+# foot where Quai Antoine 1er meets Quai Rainier 1er and the breakwater's
+# root (the car park, the boat yard and the port's workshops, under Fort
+# Antoine). Two things were off. The paved terrace under the Fort (red-brown
+# pavers, round planters with small trees, 20 cm photo) stands at 12.0-12.9
+# m NGF (LiDAR) behind a hexagonal-stone retaining wall into the car park
+# at 2 m (Mapillary 2021 916313182288583); the 3 m ground grid ran it down
+# into the car park as a red slope. And the boat yard beside the port
+# building was bare asphalt where the photo shows hulls on stands.
+# Frame: the breakwater's (DIGUE_O, DIGUE_U): s along, t to the sea.
+ESP_TERRACE = [(19.0, -9.0), (19.0, -26.0), (22.5, -26.8), (26.0, -21.6), (29.0, -19.0), (32.0, -16.6),
+               (35.5, -13.6), (38.5, -10.6), (40.5, -9.0)]
+ESP_TERRACE_Z = 12.45                    # m NGF: the terrace (LiDAR 12.0-12.9)
+ESP_TERRACE_LIP = -12.0                  # t: from here it eases down to the promenade's level at t -9
+ESP_CARPARK_Z = 2.0
+ESP_PAVE = "#9b6a58"                     # red-brown pavers
+ESP_WALL = "#a7a39a"                     # grey hexagonal stone
+ESP_PLANTERS = [(23.1, -23.8), (26.1, -19.1), (27.2, -12.4), (22.4, -12.6), (19.9, -17.0),
+                (27.4, -7.0), (32.2, -6.8)]   # round planters (20 cm photo); the last two on the promenade
+# West of the terrace the road round the Fort (10.4 m) has a wall straight
+# down to the yard (2.2 m, LiDAR) above the flight of steps (OSM 78141880):
+# the ground grid made it a pale lump. L93 points, the wall's top edge.
+ESP_ROAD_WALL = [(1056619.0, 6302703.8), (1056626.0, 6302703.8), (1056631.0, 6302701.8), (1056634.0, 6302699.8),
+                 (1056637.4, 6302696.8)]
+ESP_ROAD_Z = 10.45
+ESP_LOW = [(1056619.5, 6302704.4), (1056626.2, 6302704.4), (1056631.4, 6302702.4), (1056634.5, 6302700.4),
+           (1056638.0, 6302697.4), (1056641.0, 6302700.0), (1056641.0, 6302716.0), (1056621.0, 6302716.0)]
+# The yard's laid-up boats stand 5-6 m high in the LiDAR surface model and
+# came out as clumps of trees: no LiDAR trees there.
+ESP_YARD = [(1056600.0, 6302712.0), (1056658.0, 6302712.0), (1056662.0, 6302742.0), (1056600.0, 6302742.0)]
+# Hulls on stands in the yard by the port building (20 cm photo): centre
+# x, y (L93), heading of the bow (degrees from east), length.
+ESP_BOATS = [(1056625.0, 6302726.7, 180.0, 9.6), (1056624.5, 6302722.0, 180.0, 9.0),
+             (1056633.0, 6302724.5, 175.0, 5.2), (1056647.5, 6302723.4, 95.0, 7.4)]
+
+
+def esp_terrace_poly():
+    F = digue_frame()
+    return orient(Polygon([F.xy(s_, t_) for s_, t_ in ESP_TERRACE]), 1.0)
+
+
+def esp_terrace_z(s, t):
+    """The terrace's level at (s, t): flat, then easing down over its last
+    3 m to the Solarium promenade's level (t -9)."""
+    s, t = np.asarray(s, float), np.asarray(t, float)
+    k = np.clip((t - ESP_TERRACE_LIP) / (SOL_PROM_T - ESP_TERRACE_LIP), 0.0, 1.0)
+    return ESP_TERRACE_Z + k * (sol_prom_z(s) - ESP_TERRACE_Z)
+
+
+def esp_ground(mnt):
+    """The 3 m ground grid under the terrace goes down to the car park's
+    level: the terrace is its own slab with its own retaining wall. Right
+    up to its edge (a band left at the LiDAR's 12 m threw spikes out of the
+    wall's foot), but not past its west face or onto the promenade."""
+    P = esp_terrace_poly().buffer(0.3).intersection(digue_frame().poly(19.0, 60.0, -40.0, SOL_PROM_T))
+    x0, y0, x1, y1 = P.bounds
+    c0, c1 = max(int((x0 - X0) / RES), 0), min(int((x1 - X0) / RES) + 1, mnt.shape[1])
+    r0, r1 = max(int((Y1 - y1) / RES), 0), min(int((Y1 - y0) / RES) + 1, mnt.shape[0])
+    rr, cc = np.mgrid[r0:r1, c0:c1]
+    cx, cy = cell_xy(rr, cc)
+    k = contains_xy(P, cx, cy)
+    out = mnt.copy()
+    sub = out[r0:r1, c0:c1]
+    sub[k] = np.minimum(sub[k], ESP_CARPARK_Z - 0.3)
+    out[r0:r1, c0:c1] = sub
+    # The yard at the foot of the road's wall, and a strip along the
+    # terrace's wall: car park level right up to the walls.
+    F = digue_frame()
+    # (the whole car park is at 2.0-2.6 m in the LiDAR; the 3 m grid's
+    # corners on the walls' tops left lumps along their feet, so this runs
+    # on a metre under the promenade, whose harbour wall hides it)
+    low = unary_union([Polygon(ESP_LOW),
+                       F.poly(19.0, DIGUE_ROOT - 8.0, -95.0, SOL_PROM_T + 1.0).difference(esp_terrace_poly())])
+    x0, y0, x1, y1 = low.bounds
+    c0, c1 = max(int((x0 - X0) / RES), 0), min(int((x1 - X0) / RES) + 1, mnt.shape[1])
+    r0, r1 = max(int((Y1 - y1) / RES), 0), min(int((Y1 - y0) / RES) + 1, mnt.shape[0])
+    rr, cc = np.mgrid[r0:r1, c0:c1]
+    cx, cy = cell_xy(rr, cc)
+    k = contains_xy(low, cx, cy)
+    sub = out[r0:r1, c0:c1]
+    sub[k] = np.minimum(sub[k], ESP_CARPARK_Z + 0.2)
+    out[r0:r1, c0:c1] = sub
+    return out
+
+
+def _esp_hull(m, x, y, deg, L, hull, anti, cradle, z):
+    """A motor boat laid up on stands: keel blocks, a red or blue
+    antifouling bottom, a white topside with a pointed bow, a low cabin."""
+    a = math.radians(deg)
+    F = Frame(m, (x, y), (math.cos(a), math.sin(a)))
+    W = L / 3.0
+    zk = z + 0.85
+    for s_ in (-L * 0.3, L * 0.2):
+        F.box(s_ - 0.15, s_ + 0.15, -W * 0.45, W * 0.45, z, zk, cradle)
+    h0, h1 = -L / 2, L / 2 - L * 0.18
+    F.box(h0, h1, -W * 0.28, W * 0.28, zk, zk + 0.45, anti)
+    F.box(h0, h1, -W / 2, W / 2, zk + 0.45, zk + 1.5, hull)
+    bow = L / 2
+    F.tri((h1, -W / 2, zk + 0.45), (h1, W / 2, zk + 0.45), (bow, 0.0, zk + 1.1), hull * 0.9, (0, 0, -1))
+    F.tri((h1, W / 2, zk + 0.45), (h1, W / 2, zk + 1.5), (bow, 0.0, zk + 1.1), hull * 0.93, (0.5, 1, 0))
+    F.tri((h1, -W / 2, zk + 1.5), (h1, -W / 2, zk + 0.45), (bow, 0.0, zk + 1.1), hull * 0.93, (0.5, -1, 0))
+    F.tri((h1, -W / 2, zk + 1.5), (h1, W / 2, zk + 1.5), (bow, 0.0, zk + 1.5), hull * 1.02, (0, 0, 1))
+    F.box(h0 + L * 0.2, h0 + L * 0.55, -W * 0.33, W * 0.33, zk + 1.5, zk + 2.2, hull * 0.97)
+    F.box(h0 + L * 0.55 - 0.03, h0 + L * 0.55 + 0.02, -W * 0.3, W * 0.3, zk + 1.65, zk + 2.1, np.array(hexrgb("#2a3036")))
+
+
+def esplanade_pecheurs(gm, m, tm, stats):
+    """The terrace under Fort Antoine (slab, retaining wall, railing,
+    planters with small trees) and the boats laid up in the yard."""
+    F = digue_frame(m)
+    C = lambda h: np.array(hexrgb(h), float)
+    rnd = np.random.default_rng(1709)
+    P = esp_terrace_poly()
+    Fg = digue_frame()
+
+    def zf(x, y):
+        d = np.column_stack([np.asarray(x, float) - DIGUE_O[0], np.asarray(y, float) - DIGUE_O[1]])
+        return esp_terrace_z(d @ Fg.u, d @ Fg.v)
+    n_ = _flat_slab(gm, P, zf, style=PAVER)
+    # The retaining wall along the car park (the terrace's edge from the
+    # Fort's rock round to the promenade), with a coping and a railing.
+    wall = C(ESP_WALL)
+    pts = ESP_TERRACE[1:]
+    A_, B_, Z_ = [], [], []
+    for (sa, ta), (sb, tb) in zip(pts[:-1], pts[1:]):
+        Fw = Frame(m, F.xy(sa, ta), F.xy(sb, tb) - F.xy(sa, ta))
+        L = float(np.hypot(*(F.xy(sb, tb) - F.xy(sa, ta))))
+        za, zb = float(esp_terrace_z(sa, ta)), float(esp_terrace_z(sb, tb))
+        # (the wall's frame: +t is the breakwater frame's +t, into the terrace; the car park is on -t)
+        Fw.quad((0.0, 0.0, ESP_CARPARK_Z - 0.4), (L, 0.0, ESP_CARPARK_Z - 0.4), (L, 0.0, zb), (0.0, 0.0, za), wall,
+                (0, -1, 0), style=RUBBLE, uvm=0.6)
+        Fw.box(0.0, L, -0.06, 0.5, min(za, zb) - 0.25, max(za, zb) + 0.12, wall * 1.08, top=True, sides="t")
+        A_.append(F.xy(sa, ta))
+        B_.append(F.xy(sb, tb))
+        Z_.append(za + 0.12)
+    # The west end, against the road climbing past the Fort (10.8 m): a
+    # face down to the car park (buried where the ground is higher).
+    (sa, ta), (sb, tb) = ESP_TERRACE[0], ESP_TERRACE[1]
+    za, zb = float(esp_terrace_z(sa, ta)), float(esp_terrace_z(sb, tb))
+    F.quad((sa, ta, ESP_CARPARK_Z - 0.4), (sb, tb, ESP_CARPARK_Z - 0.4), (sb, tb, zb), (sa, ta, za), wall, (-1, 0, 0),
+           style=RUBBLE, uvm=0.6)
+    rail_len = railing(m, np.array(A_), np.array(B_), np.array(Z_), STREET_RAIL)
+    # The road's wall down to the yard, with its railing.
+    W = np.array(ESP_ROAD_WALL)
+    for a, b in zip(W[:-1], W[1:]):
+        L = float(np.hypot(*(b - a)))
+        Fw = Frame(m, a, b - a)          # +t: south, toward the road
+        Fw.quad((0.0, 0.0, ESP_CARPARK_Z - 0.4), (L, 0.0, ESP_CARPARK_Z - 0.4), (L, 0.0, ESP_ROAD_Z),
+                (0.0, 0.0, ESP_ROAD_Z), wall, (0, -1, 0), style=RUBBLE, uvm=0.6)
+        Fw.box(0.0, L, -0.06, 0.45, ESP_ROAD_Z - 0.2, ESP_ROAD_Z + 0.15, wall * 1.08, top=True, sides="tsS")
+    rail_len += railing(m, W[:-1], W[1:], ESP_ROAD_Z + 0.15, STREET_RAIL)
+    # Round stone planters with a small tree each; lamps on the edge.
+    stone = C("#cfc8ba")
+    nt = 0
+    for s_, t_ in ESP_PLANTERS:
+        x, y = F.xy(s_, t_)
+        z = float(esp_terrace_z(s_, t_)) if t_ < SOL_PROM_T else float(sol_prom_z(s_))
+        _cyl(m, x, y, z, z + 0.55, 1.25, stone, sides=16)
+        _cyl(m, x, y, z + 0.55, z + 0.62, 1.05, C("#5a4a3a"), sides=16)
+        add_tree(tm, x, y, z + 0.55, rnd.uniform(3.6, 4.6), rnd.uniform(1.3, 1.7), "broad", rnd)
+        nt += 1
+    for k_ in range(1, len(pts) - 1, 2):
+        s_, t_ = pts[k_]
+        x, y = F.xy(s_ + 0.6, t_ + 0.6)
+        z = float(esp_terrace_z(s_, t_))
+        _cyl(m, x, y, z, z + 4.0, 0.07, C("#3a3d3f"), sides=6)
+        _cyl(m, x, y, z + 3.9, z + 4.2, 0.22, C("#3a3d3f"), sides=8)
+    # The boat yard.
+    nb = 0
+    for x, y, deg, L in ESP_BOATS:
+        anti = C("#2c4b7a") if nb % 2 == 0 else C("#8a2b25")
+        _esp_hull(m, x, y, deg, L, C("#f3f2ee"), anti, C("#4a4d50"), ESP_CARPARK_Z)
+        nb += 1
+    stats["esp_terrace_m2"] = round(P.area)
+    stats["esp_rail_m"] = round(rail_len, 1)
+    stats["esp_planters"] = nt
+    stats["esp_yard_boats"] = nb
+    return n_
 
 
 # The Centre Commercial de Fontvieille (Carrefour and its mall): a podium
@@ -22579,8 +22832,8 @@ def main():
     canopy = ((chm > 2.5) & ~bgrow).astype(np.float32)
     canopy = ndimage.zoom(canopy, 0.5, order=1)
     print("Fontvieille podiums…", podium_setup(ways, mnt_f))
-    gm, gz = ground_mesh(kj_ground(mcb_ground(jg_ground(larvotto_ground(peche_ground(qant_ground(yc_ground(solarium_ground(wq_ground(
-        heliport_ground(podium_ground(milano_mnt(mnt_ground)))))))))))), sea)
+    gm, gz = ground_mesh(kj_ground(mcb_ground(jg_ground(larvotto_ground(peche_ground(qant_ground(yc_ground(esp_ground(solarium_ground(wq_ground(
+        heliport_ground(podium_ground(milano_mnt(mnt_ground))))))))))))), sea)
     print("podium walls…", podium_walls(gm, bm, stats), "m")
     print("heliport…", heliport(gm, bm, ortho_hi, stats), "triangles of apron and paint")
     print("west quays…", wq_build(gm, bm, sea, stats), "m of quay wall")
@@ -22625,6 +22878,8 @@ def main():
           stats.get("qant_pitch"))
     print("north-east tip scrub…", ne_scrub(tm, mns, mnt_f, ortho_hi, bmask, ways, stats), "bushes")
     print("Digue…", digue(bm, tm, Raster(mnt_f), stats), "trees,", stats.get("digue_m"), "m of breakwater")
+    print("Esplanade des Pêcheurs…", esplanade_pecheurs(gm, bm, tm, stats), "terrace pieces,",
+          {k: v for k, v in stats.items() if k.startswith("esp_")})
     print("La Condamine…", condamine(gm, bm, tm, ways, pts, mns, mnt_f, ortho, gz, fps, stats), "orange trees")
     print("Larvotto…", larvotto(gm, bm, tm, stats), "parasols,", (stats.get("larvotto") or {}).get("boulders"), "armour blocks")
     gz_fn = lambda x, y: ndimage.map_coordinates(gz, [(Y1 - np.asarray(y, float)) / GRID, (np.asarray(x, float) - X0) / GRID],
