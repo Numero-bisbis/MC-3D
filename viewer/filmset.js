@@ -192,7 +192,9 @@
               float fine = smoothstep(0.84, 0.92, vnoise(vec2(h * 0.6 + k * 0.3, p.y * 0.06)));
               float streak = smoothstep(0.45, 0.8, vnoise(vec2((h + k) * 0.22, p.y * 0.012)));
               float blotch = vnoise(p.xz * 0.11 + vec2(p.y * 0.09));
-              vec3 lime = czm_srgbToLinear(vec3(0.75, 0.72, 0.65));
+              // (ground style 4, the Rock's north-east tip and north face:
+              // a darker, greyer limestone, as in the street photos there)
+              vec3 lime = czm_srgbToLinear(abs(a255 - 4.0) < 0.5 ? vec3(0.56, 0.55, 0.52) : vec3(0.75, 0.72, 0.65));
               vec3 rock = lime * mix(0.80, 1.06, band) * mix(0.88, 1.04, blotch);
               rock *= 1.0 - 0.30 * bed - 0.12 * bed2;
               rock *= 1.0 - 0.50 * joint - 0.25 * fine;
