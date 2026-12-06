@@ -3817,6 +3817,12 @@ def buildings(m, feats, mns, mnt, ortho, stats, facades, photo=None):
                 continue
             if key == HERACLES_COURT:
                 continue            # its entrance court is built with the slab
+            if key == SHL_SLAB:
+                continue            # Le Shangri-La: built with its podium
+            if key == SHL_PODIUM:
+                footprint.append(shangri_la(m, shapely.force_2d(shape(f["geometry"])).buffer(0), mntR, stats))
+                stats["landmarks"] = stats.get("landmarks", 0) + 1
+                continue
             rnd = rng_for(key)
             pr_ = f["properties"]
             on_deck = QA is not None and QA.get("deck") is not None and QA["deck"].buffer(3.0).contains(poly.centroid)
@@ -10147,6 +10153,446 @@ def heracles_wing(m, poly, key, mntR, stats):
     stats.setdefault("heracles_wings", {})[spec["name"]] = {"base": round(base, 2), "top": round(ztop, 2),
                                                             "loggias": n_l}
     return poly
+
+
+# ---- Le Shangri-La (11 Bd Albert 1er) -----------------------------------
+# A 1975 slab of flats on the Crédit Foncier de Monaco's podium, facing
+# Port Hercule across the boulevard (Petrini and Caroline Olds agency
+# photos 2026, Mapillary 2018-2025: 380741160307366, 1284879535269716,
+# 468121967807561). BD TOPO draws it as two outlines: 074407 the slab and
+# 074374 the podium round it (with a light well). The LiDAR: slab 56 x 17.5 m
+# over its balconies, on the bearing -15 deg; roof 49.3 m NGF, the top
+# floor set back 5 m on the harbour side over a terrace at 46.6 m; podium
+# roof 12.4-12.9 m. 14 levels (OpenStreetMap): the podium's two (an arcade
+# of white pillars with shops, then a band of salmon travertine with
+# rounded bronze-framed portholes), 11 storeys of flats, each with a
+# balcony all round (cream slab edges, white bar railings, cream roller
+# awnings, salmon travertine piers and sliding doors behind), and the top
+# floor. The podium's roof is a garden of raised beds and small trees.
+# Nobody photographs the west side (courtyards off Rue Grimaldi): it gets the
+# same balconies (the LiDAR shows them overhanging both long sides).
+SHL_SLAB = "BATIMENT0000000074074407"
+SHL_PODIUM = "BATIMENT0000000074074374"
+SHL_C = (1056061.83, 6302750.29)        # slab centre (LiDAR)
+SHL_BEARING = -15.06                    # long axis, degrees from north
+SHL_OUT = (-9.0, 8.6, -28.0, 28.0)      # balcony fronts: s west/east, t south/north (m)
+SHL_CORE = (-7.2, 6.8, -26.4, 26.4)     # the flats' walls behind them
+SHL_FLOOR1 = 12.9                       # storey 1's floor (just over the podium roof)
+SHL_TERRACE = 46.3                      # the top floor's floor, its east terrace
+SHL_ROOF = 49.0                         # top floor's roof slab (LiDAR 49.3 with parapet)
+SHL_TOP_E = 3.6                         # the top floor's east wall (s): terrace east of it
+SHL_PODIUM_Z = 12.4                     # podium roof
+SHL_ARCADE = 3.0                        # arcade depth under the podium's band
+SHL_TRAV = "#c9927b"                    # salmon travertine (podium band, piers)
+SHL_EDGE = "#e6d5bb"                    # balcony slab edges
+SHL_RAIL = "#f1ede4"                    # white bar railings
+SHL_AWN = ("#d6c6ab", "#cbb797", "#bf9a72")
+SHL_BRONZE = "#9c7b48"
+
+
+def _rrect(w, h, r, nc=5):
+    """A rounded rectangle centred on 0 (w wide, h high, corner radius r):
+    4 * nc points anticlockwise in (a, z)."""
+    out = []
+    for cx, cz, a0 in ((w / 2 - r, h / 2 - r, 0.0), (-w / 2 + r, h / 2 - r, 90.0),
+                       (-w / 2 + r, -h / 2 + r, 180.0), (w / 2 - r, -h / 2 + r, 270.0)):
+        for k in range(nc):
+            a = math.radians(a0 + 90.0 * k / (nc - 1))
+            out.append((cx + r * math.cos(a), cz + r * math.sin(a)))
+    return np.array(out)
+
+
+class _Face:
+    """A flat wall from A to B (Lambert-93), facing nrm (outward): points by
+    (a along it, z, o out from it)."""
+    def __init__(self, A, B, nrm):
+        self.A, self.B = np.asarray(A, float), np.asarray(B, float)
+        self.L = float(np.linalg.norm(self.B - self.A))
+        self.d = (self.B - self.A) / self.L
+        self.n = np.asarray(nrm, float)
+
+    def P(self, a, z, o=0.0):
+        a, z, o = np.broadcast_arrays(np.atleast_1d(np.asarray(a, float)), np.atleast_1d(np.asarray(z, float)),
+                                      np.atleast_1d(np.asarray(o, float)))
+        q = self.A[None] + a[:, None] * self.d[None] + o[:, None] * self.n[None]
+        return enu_fast(q[:, 0], q[:, 1], z)
+
+    def want(self, a, z, da, dz, do):
+        return self.P(a + da, z + dz, do) - self.P(a, z, 0.0)
+
+
+def _tri_facing(m, a, b, c, col, want, kind=PLAIN, uv=None, style=None):
+    n = np.cross(b - a, c - a)
+    flip = (n * want).sum(1) < 0
+    b2 = np.where(flip[:, None], c, b)
+    c2 = np.where(flip[:, None], b, c)
+    if uv is not None:
+        ua, ub, uc = uv
+        ub2 = np.where(flip[:, None], uc, ub)
+        uc2 = np.where(flip[:, None], ub, uc)
+        uv = np.stack([ua, ub2, uc2], 1)
+    col_ = np.asarray(col, np.float32)
+    if col_.ndim == 1:
+        col_ = np.tile(col_, (len(a), 1))
+    m.tri(a, b2, c2, col_, kind, uv=uv, style=style)
+
+
+def _flat_poly(m, poly, z, col, down=False):
+    """A level polygon (holes allowed) at z, facing up (or down)."""
+    for q in to_polys(poly):
+        if q.area < 0.3:
+            continue
+        tr = triangulate(orient(q, 1.0))
+        if tr is None:
+            continue
+        v, tri = tr
+        P = enu_fast(v[:, 0], v[:, 1], np.full(len(v), float(z)))
+        a, b, c = P[tri[:, 0]], P[tri[:, 1]], P[tri[:, 2]]
+        up = enu_fast(v[tri[:, 0], 0], v[tri[:, 0], 1], np.full(len(tri), float(z) + 1.0)) - a
+        _tri_facing(m, a, b, c, np.array(hexrgb(col)) if isinstance(col, str) else col, -up if down else up)
+
+
+def shangri_la(m, podium_geom, mntR, stats):
+    """The slab and its podium, built whole; returns their outline."""
+    rnd = rng_for(SHL_SLAB)
+    th = math.radians(SHL_BEARING)
+    v = np.array([math.sin(th), math.cos(th)])          # along the slab, south to north
+    u = np.array([v[1], -v[0]])                          # across, west to east
+    C = np.array(SHL_C)
+    trav = np.array(hexrgb(SHL_TRAV))
+    pier = trav * 1.02
+    edge = np.array(hexrgb(SHL_EDGE))
+    soffit = edge * 0.7                                  # balcony undersides, in their own shade
+    glass_c = np.array(hexrgb("#3f4b53"))
+    shutter = np.array(hexrgb("#e6e2d8"))
+    roof_c = np.array(hexrgb("#d5cfc3"))
+    awn = [np.array(hexrgb(h)) for h in SHL_AWN]
+    green = [np.array(hexrgb(h)) for h in ("#4f6b3a", "#5a7642", "#466236")]
+
+    def L93(s, t):
+        return C + s * u + t * v
+
+    def E(s, t, z):
+        s, t, z = np.broadcast_arrays(np.atleast_1d(np.asarray(s, float)), np.atleast_1d(np.asarray(t, float)),
+                                      np.atleast_1d(np.asarray(z, float)))
+        q = C[None] + s[:, None] * u[None] + t[:, None] * v[None]
+        return enu_fast(q[:, 0], q[:, 1], z)
+
+    def want(s, t, z, ds, dt, dz):
+        return E(s + ds, t + dt, z + dz) - E(s, t, z)
+
+    def cuboid(s0, s1, t0, t1, z0, z1, col, bottom=True, top=True, under=None):
+        sc, tc, zc = (s0 + s1) / 2, (t0 + t1) / 2, (z0 + z1) / 2
+        faces = [((s0, t0, z0), (s0, t1, z0), (s0, t1, z1), (s0, t0, z1), (-1, 0, 0)),
+                 ((s1, t0, z0), (s1, t1, z0), (s1, t1, z1), (s1, t0, z1), (1, 0, 0)),
+                 ((s0, t0, z0), (s1, t0, z0), (s1, t0, z1), (s0, t0, z1), (0, -1, 0)),
+                 ((s0, t1, z0), (s1, t1, z0), (s1, t1, z1), (s0, t1, z1), (0, 1, 0))]
+        if top:
+            faces.append(((s0, t0, z1), (s1, t0, z1), (s1, t1, z1), (s0, t1, z1), (0, 0, 1)))
+        if bottom:
+            faces.append(((s0, t0, z0), (s1, t0, z0), (s1, t1, z0), (s0, t1, z0), (0, 0, -1)))
+        for a, b, c, d, n in faces:
+            _quad(m, E(*a), E(*b), E(*c), E(*d), under if (under is not None and n[2] < 0) else col,
+                  want(sc, tc, zc, *n))
+
+    def pane(P0, P1, z0, z1, n, cell, floor_):
+        """Glass from P0 to P1 ((s, t) pairs) facing n (in s, t)."""
+        uvs = [np.array([[cell + 0.06, floor_ + 0.18]]), np.array([[cell + 0.94, floor_ + 0.18]]),
+               np.array([[cell + 0.94, floor_ + 0.9]]), np.array([[cell + 0.06, floor_ + 0.9]])]
+        _quad_uv(m, E(P0[0], P0[1], z0), E(P1[0], P1[1], z0), E(P1[0], P1[1], z1), E(P0[0], P0[1], z1), glass_c,
+                 want((P0[0] + P1[0]) / 2, (P0[1] + P1[1]) / 2, z0, n[0], n[1], 0), uvs, kind=WALL_GLASS, style=S_GLASS)
+
+    OW, OE, OS, ON = SHL_OUT
+    CW, CE, CS, CN = SHL_CORE
+    NF = 11
+    FH = (SHL_TERRACE - SHL_FLOOR1) / NF                 # ~3.04 m
+    zf = lambda i: SHL_FLOOR1 + (i - 1) * FH
+
+    # ---------------- the slab
+    # Core of the flats, the podium roof up to the top floor's floor.
+    cuboid(CW, CE, CS, CN, SHL_PODIUM_Z - 0.5, SHL_TERRACE, trav, bottom=False)
+    # The four sides of the core: (a from, a to) along each, its outward
+    # normal in (s, t), how to place a point at a along it.
+    sides = [
+        ("E", lambda a, o=0.0: (CE + o, a), (1, 0), CS, CN),
+        ("W", lambda a, o=0.0: (CW - o, a), (-1, 0), CS, CN),
+        ("S", lambda a, o=0.0: (a, CS - o), (0, -1), CW, CE),
+        ("N", lambda a, o=0.0: (a, CN + o), (0, 1), CW, CE),
+    ]
+    n_awn = 0
+    for i in range(1, NF + 1):
+        z = zf(i)
+        # The balcony all round: four slabs (cream edges), white railings.
+        for s0, s1, t0, t1 in ((CE, OE, OS, ON), (OW, CW, OS, ON), (CW, CE, OS, CS), (CW, CE, CN, ON)):
+            cuboid(s0, s1, t0, t1, z - 0.24, z, edge, under=soffit)
+        ring = [L93(OW + 0.08, OS + 0.08), L93(OE - 0.08, OS + 0.08), L93(OE - 0.08, ON - 0.08),
+                L93(OW + 0.08, ON - 0.08)]
+        A = np.array(ring)
+        B = np.roll(A, -1, 0)
+        railing(m, A, B, z, SHL_RAIL, h=1.0)
+        for nm, at, n, a0, a1 in sides:
+            span = a1 - a0
+            nb = max(1, int(round(span / 3.55)))
+            bay = span / nb
+            for k in range(nb):
+                b0, b1 = a0 + k * bay + 0.35, a0 + (k + 1) * bay - 0.35
+                P0, P1 = at(b0, 0.03), at(b1, 0.03)
+                if rnd.random() < 0.13:
+                    _quad(m, E(*P0, z + 0.05), E(*P1, z + 0.05), E(*P1, z + 2.55), E(*P0, z + 2.55), shutter,
+                          want(*at((b0 + b1) / 2, 0.03), z + 1, n[0], n[1], 0))
+                else:
+                    pane(P0, P1, z + 0.05, z + 2.55, n, k, i)
+                # Party walls between flats, out to the balcony's edge.
+                if k and k % 3 == 0 and nm in ("E", "W"):
+                    ta = a0 + k * bay
+                    s_in, s_out = (CE, OE - 0.15) if nm == "E" else (OW + 0.15, CW)
+                    cuboid(s_in, s_out, ta - 0.1, ta + 0.1, z, z + FH - 0.24, pier, bottom=False, top=False)
+                # Roller awnings hung from the slab above, at the edge.
+                if nm != "N" and rnd.random() < (0.42 if nm == "E" else 0.3):
+                    zt = z + FH - 0.3
+                    col = awn[0] if rnd.random() < 0.6 else awn[1 + int(rnd.random() < 0.35)]
+                    drop = 1.0 if rnd.random() < 0.7 else 1.9
+                    if nm in ("E", "W"):
+                        sf = OE - 0.05 if nm == "E" else OW + 0.05
+                        sg = 1 if nm == "E" else -1
+                        p0, p1 = E(sf, b0 - 0.25, zt), E(sf, b1 + 0.25, zt)
+                        q0, q1 = E(sf + sg * 0.6, b0 - 0.25, zt - drop), E(sf + sg * 0.6, b1 + 0.25, zt - drop)
+                        for sgn in (1, -1):
+                            _quad(m, p0, p1, q1, q0, col, want(sf, (b0 + b1) / 2, zt, sgn * sg, 0, sgn * 0.5))
+                    else:
+                        tf = OS + 0.05
+                        p0, p1 = E(b0 - 0.25, tf, zt), E(b1 + 0.25, tf, zt)
+                        q0, q1 = E(b0 - 0.25, tf - 0.6, zt - drop), E(b1 + 0.25, tf - 0.6, zt - drop)
+                        for sgn in (1, -1):
+                            _quad(m, p0, p1, q1, q0, col, want((b0 + b1) / 2, tf, zt, 0, -sgn, sgn * 0.5))
+                    n_awn += 1
+        # A few balconies with planters along the rail.
+        for _ in range(2):
+            if rnd.random() < 0.5:
+                side_ = rnd.random() < 0.65
+                tt = rnd.uniform(OS + 2, ON - 2)
+                ss = OE - 0.5 if side_ else OW + 0.5
+                q = L93(ss, tt)
+                _box(m, q[0], q[1], v, rnd.uniform(1.0, 2.2), 0.5, z, z + 0.9, green[int(rnd.integers(0, 3))])
+
+    # The top floor: set back over the harbour-side terrace, a deep roof
+    # with a scalloped awning along the terrace, the roof's railing.
+    z = SHL_TERRACE
+    for s0, s1, t0, t1 in ((CE, OE, OS, ON), (OW, CW, OS, ON), (CW, CE, OS, CS), (CW, CE, CN, ON)):
+        cuboid(s0, s1, t0, t1, z - 0.24, z, edge)
+    A = np.array([L93(OW + 0.08, OS + 0.08), L93(OE - 0.08, OS + 0.08), L93(OE - 0.08, ON - 0.08),
+                  L93(OW + 0.08, ON - 0.08)])
+    railing(m, A, np.roll(A, -1, 0), z, SHL_RAIL, h=1.0)
+    cuboid(CW, SHL_TOP_E, CS, CN, z, SHL_ROOF, trav, bottom=False)
+    nb = 15
+    bay = (CN - CS) / nb
+    for k in range(nb):
+        b0, b1 = CS + k * bay + 0.3, CS + (k + 1) * bay - 0.3
+        pane((SHL_TOP_E + 0.03, b0), (SHL_TOP_E + 0.03, b1), z + 0.05, SHL_ROOF - 0.3, (1, 0), k, NF + 1)
+        pane((CW - 0.03, b0), (CW - 0.03, b1), z + 0.05, SHL_ROOF - 0.3, (-1, 0), k, NF + 1)
+    cuboid(OW, SHL_TOP_E + 1.0, OS, ON, SHL_ROOF, SHL_ROOF + 0.3, edge)
+    _quad(m, E(OW, OS, SHL_ROOF + 0.31), E(SHL_TOP_E + 1.0, OS, SHL_ROOF + 0.31), E(SHL_TOP_E + 1.0, ON, SHL_ROOF + 0.31),
+          E(OW, ON, SHL_ROOF + 0.31), roof_c, want(0, 0, SHL_ROOF, 0, 0, 1))
+    # Scalloped awning off the roof's east edge, over the terrace.
+    sf = SHL_TOP_E + 1.0
+    nsc = 40
+    tt = np.linspace(OS + 0.5, ON - 0.5, nsc + 1)
+    for k in range(nsc):
+        p0, p1 = E(sf, tt[k], SHL_ROOF), E(sf, tt[k + 1], SHL_ROOF)
+        q0, q1 = E(sf + 1.3, tt[k], SHL_ROOF - 0.75), E(sf + 1.3, tt[k + 1], SHL_ROOF - 0.75)
+        r_ = E(sf + 1.3, (tt[k] + tt[k + 1]) / 2, SHL_ROOF - 0.95)
+        for sgn in (1, -1):
+            _quad(m, p0, p1, q1, q0, awn[0], want(sf, tt[k], SHL_ROOF, sgn, 0, sgn))
+            _tri_facing(m, q0, q1, r_, awn[0], want(sf + 1.3, tt[k], SHL_ROOF, sgn, 0, 0))
+    # Terrace plants (pots, a few small olive trees).
+    for k in range(7):
+        tt_ = OS + 3 + k * (ON - OS - 6) / 6 + rnd.uniform(-1.5, 1.5)
+        q = L93(OE - 1.0, tt_)
+        _box(m, q[0], q[1], v, 0.9, 0.9, z, z + 0.7, np.array(hexrgb("#bfae93")))
+        add_tree(m, q[0], q[1], z + 0.7, rnd.uniform(1.6, 2.4), rnd.uniform(0.6, 0.9), "olive", rnd)
+    # The roof: a railing round it (a roof terrace), lift rooms, plants.
+    A = np.array([L93(OW + 0.15, OS + 0.15), L93(SHL_TOP_E + 0.85, OS + 0.15), L93(SHL_TOP_E + 0.85, ON - 0.15),
+                  L93(OW + 0.15, ON - 0.15)])
+    railing(m, A, np.roll(A, -1, 0), SHL_ROOF + 0.3, SHL_RAIL, h=1.0)
+    for t0 in (-12.0, 9.0):
+        cuboid(-4.5, -0.5, t0, t0 + 3.6, SHL_ROOF + 0.3, SHL_ROOF + 2.6, trav * 0.98, bottom=False)
+        cuboid(-4.65, -0.35, t0 - 0.15, t0 + 3.75, SHL_ROOF + 2.6, SHL_ROOF + 2.8, edge)
+    for k in range(6):
+        q = L93(rnd.uniform(OW + 1.5, SHL_TOP_E - 1), [rnd.uniform(-25, -14), rnd.uniform(-7, 7), rnd.uniform(14, 25)][int(rnd.integers(0, 3))])
+        _box(m, q[0], q[1], v, 1.2, 1.2, SHL_ROOF + 0.3, SHL_ROOF + 0.8, np.array(hexrgb("#bfae93")))
+        add_tree(m, q[0], q[1], SHL_ROOF + 0.8, rnd.uniform(1.3, 2.2), rnd.uniform(0.6, 1.0), "broad", rnd)
+
+    # ---------------- the podium
+    pod = orient(max(to_polys(podium_geom), key=lambda q: q.area), 1.0)
+    pod = orient(Polygon(pod.exterior.coords, [r.coords for r in pod.interiors if Polygon(r).area > 6]), 1.0)
+    ext = np.asarray(pod.exterior.coords)[:, :2]
+    gz = mntR.sample(ext[:, 0], ext[:, 1])
+    base = float(np.nanmin(gz)) if np.isfinite(gz).any() else 3.4
+    ztop = SHL_PODIUM_Z
+    z_arc = base + 4.5                                   # arcade soffit
+    # Which edges face the boulevard (east) or the side street (north):
+    # they have the arcade and the portholes.
+    show = []
+    for A_, B_ in zip(ext[:-1], ext[1:]):
+        L = float(np.linalg.norm(B_ - A_))
+        if L < 1.0:
+            continue
+        d = (B_ - A_) / L
+        nrm = np.array([d[1], -d[0]])
+        dot_e = float(nrm @ u)
+        dot_n = float(nrm @ v)
+        show.append((A_, B_, nrm, dot_e > 0.7 or (dot_n > 0.7 and L > 15)))
+    strips = [LineString([A_, B_]).buffer(SHL_ARCADE, single_sided=True, cap_style=2) for A_, B_, n_, f in show if f]
+    arc_zone = unary_union(strips).intersection(pod) if strips else Polygon()
+    gf = pod.difference(arc_zone.buffer(0.01, join_style=2))
+    gf = orient(max(to_polys(gf), key=lambda q: q.area), 1.0)
+    stone = np.array(hexrgb("#ebe6dc"))
+    shop_glass = np.array(hexrgb("#3e474d"))
+    bronze = np.array(hexrgb(SHL_BRONZE))
+    # Ground floor walls: shopfronts behind the arcade, plain elsewhere.
+    g_ext = np.asarray(gf.exterior.coords)[:, :2]
+    n_shop = 0
+    for A_, B_ in zip(g_ext[:-1], g_ext[1:]):
+        L = float(np.linalg.norm(B_ - A_))
+        if L < 0.3:
+            continue
+        d = (B_ - A_) / L
+        F = _Face(A_, B_, (d[1], -d[0]))
+        inside = arc_zone.buffer(0.05).contains(Point(*((A_ + B_) / 2 + 0.5 * F.n)))
+        _quad(m, F.P(0, base - 0.5), F.P(L, base - 0.5), F.P(L, z_arc), F.P(0, z_arc),
+              stone * 0.92 if inside else trav, F.want(L / 2, base, 0, 0, 1))
+        if inside and L > 2:
+            nb = max(1, int(round(L / 2.8)))
+            for k in range(nb):
+                a0, a1 = k * L / nb + 0.12, (k + 1) * L / nb - 0.12
+                uvs = [np.array([[k + 0.06, 1.18]]), np.array([[k + 0.94, 1.18]]), np.array([[k + 0.94, 1.9]]),
+                       np.array([[k + 0.06, 1.9]])]
+                _quad_uv(m, F.P(a0, base + 0.05, 0.03), F.P(a1, base + 0.05, 0.03), F.P(a1, z_arc - 0.6, 0.03),
+                         F.P(a0, z_arc - 0.6, 0.03), shop_glass, F.want((a0 + a1) / 2, base, 0, 0, 1), uvs,
+                         kind=WALL_GLASS, style=S_GLASS)
+                n_shop += 1
+    # The band above (and the plain upper walls round the back).
+    for A_, B_, nrm, front in show:
+        F = _Face(A_, B_, nrm)
+        L = F.L
+        z0 = z_arc if front else base - 0.5
+        _quad(m, F.P(0, z0), F.P(L, z0), F.P(L, ztop - 0.4), F.P(0, ztop - 0.4), trav, F.want(L / 2, z0, 0, 0, 1))
+        # Coping: a thin projecting band at the top.
+        _quad(m, F.P(0, ztop - 0.4, 0.12), F.P(L, ztop - 0.4, 0.12), F.P(L, ztop + 0.1, 0.12), F.P(0, ztop + 0.1, 0.12),
+              trav * 1.05, F.want(L / 2, ztop, 0, 0, 1))
+        _quad(m, F.P(0, ztop + 0.1, 0.12), F.P(L, ztop + 0.1, 0.12), F.P(L, ztop + 0.1, -0.3), F.P(0, ztop + 0.1, -0.3),
+              trav * 1.08, F.want(L / 2, ztop, 0, 1, 0))
+        _quad(m, F.P(0, ztop - 0.4, 0.12), F.P(L, ztop - 0.4, 0.12), F.P(L, ztop - 0.4, 0), F.P(0, ztop - 0.4, 0),
+              trav * 0.8, F.want(L / 2, ztop, 0, -1, 0))
+        if front:
+            # Pillars at the arcade's edge.
+            npl = max(2, int(round(L / 5.6)) + 1)
+            for k in range(npl):
+                a = 0.45 + k * (L - 0.9) / (npl - 1)
+                q = F.A + a * F.d - 0.4 * F.n
+                _box(m, q[0], q[1], F.d, 0.65, 0.65, base - 0.5, z_arc, stone, top=False)
+            # Portholes, a narrow window between each two.
+            mod = 4.6
+            npo = max(1, int(L // mod))
+            off = (L - npo * mod) / 2
+            zc = (z_arc + ztop - 0.4) / 2
+            outer, inner = _rrect(2.15, 2.75, 0.6), _rrect(1.75, 2.35, 0.45)
+            for k in range(npo):
+                ac = off + (k + 0.5) * mod
+                # The frame's front and its sides.
+                po, pi = F.P(ac + outer[:, 0], zc + outer[:, 1], 0.16), F.P(ac + inner[:, 0], zc + inner[:, 1], 0.16)
+                pw = F.P(ac + outer[:, 0], zc + outer[:, 1], 0.0)
+                pg = F.P(ac + inner[:, 0], zc + inner[:, 1], 0.02)
+                j = np.arange(len(outer)); jn = (j + 1) % len(outer)
+                wo = np.tile(F.want(ac, zc, 0, 0, 1), (len(j), 1))
+                _quad(m, po[j], po[jn], pi[jn], pi[j], bronze, wo)
+                rad_o = po - F.P(ac, zc, 0.16)
+                _quad(m, pw[j], pw[jn], po[jn], po[j], bronze * 0.85, rad_o[j] + rad_o[jn])
+                _quad(m, pg[j], pg[jn], pi[jn], pi[j], bronze * 0.7, -(rad_o[j] + rad_o[jn]))
+                # The glass: one pane behind the frame (its corners hidden by it).
+                uvs = [np.array([[k + 0.06, 1.18]]), np.array([[k + 0.94, 1.18]]), np.array([[k + 0.94, 1.9]]),
+                       np.array([[k + 0.06, 1.9]])]
+                _quad_uv(m, F.P(ac - 0.9, zc - 1.2, 0.04), F.P(ac + 0.9, zc - 1.2, 0.04), F.P(ac + 0.9, zc + 1.2, 0.04),
+                         F.P(ac - 0.9, zc + 1.2, 0.04), glass_c, wo[:1], uvs, kind=WALL_GLASS, style=S_GLASS)
+                # Narrow window between portholes.
+                if k < npo - 1:
+                    an = ac + mod / 2
+                    uvs = [np.array([[k + 0.3, 1.18]]), np.array([[k + 0.7, 1.18]]), np.array([[k + 0.7, 1.9]]),
+                           np.array([[k + 0.3, 1.9]])]
+                    _quad_uv(m, F.P(an - 0.4, zc - 1.25, 0.03), F.P(an + 0.4, zc - 1.25, 0.03), F.P(an + 0.4, zc + 1.25, 0.03),
+                             F.P(an - 0.4, zc + 1.25, 0.03), glass_c, F.want(an, zc, 0, 0, 1), uvs, kind=WALL_GLASS, style=S_GLASS)
+            stats["shangri_portholes"] = stats.get("shangri_portholes", 0) + npo
+        else:
+            # Office windows in two rows.
+            nb = max(1, int(round(L / 3.4)))
+            for row, (z0_, z1_) in enumerate(((base + 1.2, base + 3.6), (base + 5.6, base + 8.0))):
+                if z1_ > ztop - 0.8:
+                    continue
+                for k in range(nb):
+                    a0, a1 = k * L / nb + 0.8, (k + 1) * L / nb - 0.8
+                    if a1 - a0 < 0.6:
+                        continue
+                    uvs = [np.array([[k + 0.06, row + 1.18]]), np.array([[k + 0.94, row + 1.18]]),
+                           np.array([[k + 0.94, row + 1.9]]), np.array([[k + 0.06, row + 1.9]])]
+                    _quad_uv(m, F.P(a0, z0_, 0.03), F.P(a1, z0_, 0.03), F.P(a1, z1_, 0.03), F.P(a0, z1_, 0.03), glass_c,
+                             F.want((a0 + a1) / 2, z0_, 0, 0, 1), uvs, kind=WALL_GLASS, style=S_GLASS)
+    # The arcade's ceiling.
+    if not arc_zone.is_empty:
+        _flat_poly(m, arc_zone, z_arc, stone * 0.85, down=True)
+    # The light well: its walls face into it.
+    for ring in pod.interiors:
+        r_ = np.asarray(ring.coords)[:, :2]
+        cw = Polygon(r_).centroid
+        for A_, B_ in zip(r_[:-1], r_[1:]):
+            L = float(np.linalg.norm(B_ - A_))
+            if L < 0.3:
+                continue
+            d = (B_ - A_) / L
+            nrm = np.array([d[1], -d[0]])
+            if nrm @ (np.array([cw.x, cw.y]) - (A_ + B_) / 2) < 0:
+                nrm = -nrm
+            F = _Face(A_, B_, nrm)
+            _quad(m, F.P(0, base), F.P(L, base), F.P(L, ztop + 0.6), F.P(0, ztop + 0.6), trav * 0.9, F.want(L / 2, base, 0, 0, 1))
+    # The roof garden: paving, raised beds in a grid, small trees.
+    core = Polygon([L93(CW, CS), L93(CE, CS), L93(CE, CN), L93(CW, CN)])
+    roof = pod.difference(core)
+    _flat_poly(m, roof, ztop, "#cdbfa8")
+    A = ext[:-1]
+    railing(m, A, np.roll(A, -1, 0), ztop + 0.1, "#d9d3c9", h=0.9)
+    beds = 0
+    keep = pod.buffer(-1.6, join_style=2).difference(core.buffer(1.6, join_style=2))
+    for ring in pod.interiors:
+        keep = keep.difference(Polygon(ring).buffer(1.4, join_style=2))
+    for s_ in np.arange(-14.0, 30.0, 5.6):
+        for t_ in np.arange(-31.0, 34.0, 5.6):
+            q = L93(s_, t_)
+            cell = Polygon([L93(s_ - 2.1, t_ - 2.1), L93(s_ + 2.1, t_ - 2.1), L93(s_ + 2.1, t_ + 2.1), L93(s_ - 2.1, t_ + 2.1)])
+            if not keep.contains(cell):
+                continue
+            _box(m, q[0], q[1], v, 4.2, 4.2, ztop, ztop + 0.45, np.array(hexrgb("#bca98c")))
+            _box(m, q[0], q[1], v, 3.9, 3.9, ztop + 0.45, ztop + 0.6, green[beds % 3] * rnd.uniform(0.75, 0.95))
+            for _ in range(3):
+                add_tree(m, q[0] + rnd.uniform(-1.3, 1.3), q[1] + rnd.uniform(-1.3, 1.3), ztop + 0.6,
+                         rnd.uniform(0.6, 1.1), rnd.uniform(0.5, 0.8), "broad", rnd)
+            if rnd.random() < 0.45:
+                add_tree(m, q[0] + rnd.uniform(-1, 1), q[1] + rnd.uniform(-1, 1), ztop + 0.75, rnd.uniform(2.2, 3.8),
+                         rnd.uniform(0.9, 1.5), "olive" if rnd.random() < 0.6 else "broad", rnd)
+            beds += 1
+    # Trees along the boulevard's parapet (as in the photos).
+    for A_, B_, nrm, front in show:
+        if not front:
+            continue
+        L = float(np.linalg.norm(B_ - A_))
+        d = (B_ - A_) / L
+        for a in np.arange(3.0, L - 2.0, 9.0):
+            q = A_ + d * (a + rnd.uniform(-1.5, 1.5)) - nrm * 1.4
+            if not keep.buffer(1.2).contains(Point(*q)):
+                continue
+            add_tree(m, q[0], q[1], ztop, rnd.uniform(2.5, 4.0), rnd.uniform(1.0, 1.6), "pine" if rnd.random() < 0.3 else "olive", rnd)
+    stats["shangri_la"] = {"podium_base": round(base, 2), "storeys": NF + 1, "storey_h": round(FH, 3),
+                           "awnings": n_awn, "shop_panes": n_shop, "beds": beds}
+    slab = Polygon([L93(OW, OS), L93(OE, OS), L93(OE, ON), L93(OW, ON)])
+    return orient(max(to_polys(unary_union([pod, slab]).buffer(0)), key=lambda q: q.area), 1.0)
 
 
 def _box(m, cx, cy, ax, w, d, z0, z1, col, kind=PLAIN, style=None, top=True):
