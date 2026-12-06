@@ -79,7 +79,7 @@ from scipy import ndimage
 from shapely import contains_xy
 from shapely.geometry import LineString, MultiPolygon, Point, Polygon, box, shape
 from shapely.geometry.polygon import orient
-from shapely.ops import unary_union
+from shapely.ops import nearest_points, unary_union
 
 ROOT = Path(__file__).resolve().parent.parent
 RAW = ROOT / "data" / "raw" / "filmset"
@@ -1337,6 +1337,12 @@ def paint_ground(ways, mnt, sea, bmask, canopy, ortho, shadow=None, roofs=None):
         if CONDA["park"] is not None:
             for q in to_polys(CONDA["park"]):
                 poly(np.asarray(q.exterior.coords), GASTAUD_PAVING)
+        # Its playgrounds: green rubber under the trees (the 20 cm photo),
+        # not sand.
+        for t, pts, closed in ways:
+            if closed and len(pts) > 3 and t.get("leisure") == "playground" and \
+                    CONDA["zone"].contains(Polygon(pts).representative_point()):
+                poly(pts, CONDA_PLAY)
     # Dashed centre lines on the larger roads.
     for t, pts in roads:
         if t["highway"] not in ("primary", "secondary", "tertiary", "trunk"):
@@ -2954,7 +2960,8 @@ class FacadeData:
                  "ribbon": S_RIBBON, "glass": S_GLASS, "modern": S_MODERN, "deco": S_DECO}
         # Also storeys, window spacing and balconies counted in the photos.
         self.survey = {k: {"style": names[v["style"]], "colour": v.get("colour"), "levels": v.get("levels"),
-                           "bay": v.get("bay"), "balconies": v.get("balconies"), "depth": v.get("depth")}
+                           "bay": v.get("bay"), "balconies": v.get("balconies"), "depth": v.get("depth"),
+                           "shutters": v.get("shutters")}
                        for k, v in (json.load(open(f))["buildings"].items() if f.exists() else [])}
         self.used_survey = 0
 
@@ -2995,7 +3002,7 @@ class FacadeData:
         if sv:
             out["style"] = sv["style"]
             pc = sv["colour"] or pc
-            out.update({k: sv[k] for k in ("bay", "balconies", "depth") if sv[k]})
+            out.update({k: sv[k] for k in ("bay", "balconies", "depth", "shutters") if sv[k]})
             self.used_survey += 1
         if pc:
             out["colour"] = pc
@@ -4006,6 +4013,8 @@ def buildings(m, feats, mns, mnt, ortho, stats, facades, photo=None):
             # Le Rocher's old town: mostly white and cream louvred shutters
             # (2019 street photos), a few green ones.
             PALE_NOW = 1.0 if ROCHER_ZONE.contains(poly.centroid) and rng_for(key + "pale").random() < 0.75 else 0.0
+            if info.get("shutters") == "pale":
+                PALE_NOW = 1.0                  # (cream shutters seen in the street photos)
             zb = base - 1.0
             ARCADE_NOW = None
             if ARMES is not None and key in ARCADES:
@@ -6239,6 +6248,15 @@ def sidewalks_setup(ways, mnt, sea, feats):
         islands = islands.difference(roads).difference(walk.buffer(-0.05)).difference(blds).difference(unary_union(skip + other))
         islands = unary_union([q for q in to_polys(islands) if q.area > 4 and q.buffer(0.3).intersects(walk)])
         print(f"side street corners paved: {islands.area:.0f} m2")
+    if CONDA is not None:
+        # La Condamine is paved in pale limestone slabs, kerbside and on its
+        # squares alike: in the 20 cm photo every sunlit patch of ground
+        # there is pale, the only red being Square Gastaud and the roofs'
+        # lean (Mapillary 2019-2025 agree). Brick red there smeared whole
+        # blocks, Rue Princesse Caroline's end at Boulevard Albert 1er first.
+        # (Not the harbour side of Boulevard Albert 1er: the walk under the
+        # pines there is red-brown asphalt.)
+        pale_zone = pale_zone.union(CONDA["zone"].difference(conda_harbour_side(ways)))
     return {"poly": walk, "pale": walk.intersection(pale_zone), "zw": zfn, "walls": walls, "steps": kerbs,
             "islands": islands, "roads": roads.buffer(0.3)}
 
@@ -15374,7 +15392,27 @@ GASTAUD_BANDSTAND = (69.3, 149.6)          # m from ARMES_C
 GASTAUD_PAVING = "#c99178"
 CONDA_PED_W = 7.0                          # m either side of a pedestrian street's line (walls clip it)
 CONDA_SETT = "#6e5a52"
+CONDA_PLAY = "#5b8560"                     # playground rubber
 ORANGE_STREETS = ("Rue Grimaldi", "Rue Princesse Caroline")
+
+
+def conda_harbour_side(ways):
+    """Everything east of Boulevard Albert 1er's carriageway: the port side,
+    whose walks (under the pines, along the quays) are not La Condamine's
+    pale slabs."""
+    from shapely.ops import linemerge
+    ls = [LineString(p) for t, p, c in ways if t.get("name") == "Boulevard Albert 1er"
+          and t.get("highway") in ("primary", "secondary", "tertiary") and len(p) >= 2]
+    if not ls:
+        return Polygon()
+    ln = linemerge(unary_union(ls))
+    ln = max(getattr(ln, "geoms", [ln]), key=lambda g_: g_.length)
+    c = np.asarray(ln.coords)
+    if c[-1, 1] < c[0, 1]:
+        c = c[::-1]                       # south to north
+    # Out to the east at both ends, so the strip beyond the ends is covered too.
+    c = np.vstack([c[0] + (0, -150), c, c[-1] + (0, 150)])
+    return Polygon(np.vstack([c, c[::-1] + (400.0, 0.0)])).buffer(0)
 
 
 def condamine_setup(ways):
@@ -15550,6 +15588,33 @@ def condamine(gm, m, tm, ways, pts, mns, mnt, ortho, gz, fps, stats):
             placed.append(tuple(q))
             n_o += 1
     stats["conda_orange_trees"] = n_o
+    # Benches on the pavements and squares (the map's, outside Square
+    # Gastaud and Place d'Armes, which seat their own): wooden slats on a
+    # dark iron frame, the back to the nearest wall.
+    n_b = 0
+    for (x, y), t in pts:
+        if t.get("amenity") != "bench" or not CONDA["zone"].contains(Point(x, y)):
+            continue
+        if (CONDA["park"] is not None and CONDA["park"].buffer(2).contains(Point(x, y))) or \
+                (ARMES is not None and ARMES["zone"].contains(Point(x, y))) or not off_track(x, y, 1.5):
+            continue
+        z = float(mntR.sample(np.array([x]), np.array([y]))[0])
+        if not np.isfinite(z):
+            continue
+        if SW is not None and SW["poly"].buffer(0.3).contains(Point(x, y)):
+            z = float(SW["zw"](x, y)[0])
+        w_ = nearest_points(blds, Point(x, y))[0] if not blds.is_empty else None
+        back = np.array([w_.x - x, w_.y - y]) if w_ is not None else np.array([0.0, 1.0])
+        back = back / (np.linalg.norm(back) + 1e-9)
+        ax = np.array([-back[1], back[0]])
+        wood, iron = np.array(hexrgb("#7a5536")), np.array(hexrgb("#2c2a27"))
+        _box(m, x, y, ax, 1.8, 0.45, z + 0.40, z + 0.46, wood)
+        bx, by = x + back[0] * 0.22, y + back[1] * 0.22
+        _box(m, bx, by, ax, 1.8, 0.06, z + 0.50, z + 0.85, wood)
+        for e in (-0.75, 0.75):
+            _box(m, x + ax[0] * e, y + ax[1] * e, ax, 0.06, 0.45, z - 0.05, z + 0.40, iron)
+        n_b += 1
+    stats["conda_benches"] = n_b
     return n_o
 
 

@@ -857,7 +857,7 @@
    ]
   ]
  ],
- "triangles": 6111424,
+ "triangles": 6111924,
  "tunnel": true,
  "drive": {
   "file": "monte-carlo-drive.png",
@@ -897,8 +897,8 @@
   81,
   7,
   172,
-  183,
-  158,
+  182,
+  159,
   1,
   48,
   22
@@ -1016,8 +1016,8 @@
   ],
   "s1": 64.0
  },
- "photo_facade_colours": 56,
- "photo_facade_types": 38,
+ "photo_facade_colours": 57,
+ "photo_facade_types": 39,
  "photo_roofs": 961,
  "photo_lean": [
   3.3306690738754696e-16,
@@ -1165,6 +1165,7 @@
  "gastaud_olives": 10,
  "gastaud_statue": 1,
  "conda_orange_trees": 67,
+ "conda_benches": 12,
  "larvotto": {
   "edge_m": 425,
   "beach_m2": 15776,
