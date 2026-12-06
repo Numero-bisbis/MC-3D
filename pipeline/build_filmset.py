@@ -3776,6 +3776,13 @@ def buildings(m, feats, mns, mnt, ortho, stats, facades, photo=None):
                 continue
             if key in QANT_PARTS and QA_ANT is not None:
                 continue            # (inside the Quai Antoine block's east end: quai_antoine() builds it)
+            if key == CAS_NE:
+                footprint.append(cas_neighbour(m, mntR, stats))
+                continue
+            if key == CASERNE:
+                footprint.append(caserne(m, mntR, stats))
+                stats["landmarks"] = stats.get("landmarks", 0) + 1
+                continue
             if key == RASCASSE:
                 footprint.append(rascasse(m, mntR, stats))
                 stats["landmarks"] = stats.get("landmarks", 0) + 1
@@ -13538,6 +13545,340 @@ QANT_PAINT = [((-12.0, QANT_S1, -0.2, 3.1), "#d6cfc2"),
               ((QANT_YARD[0] - 2.0, QANT_YARD[1], 10.0, 21.2), "#a39f97"),
               ((-8.0, 332.0, 21.2, 27.0), "#58595c"),
               ((-8.0, 332.0, 27.0, 30.4), "#8c5a48")]
+
+
+# ---------------------------------------------- Caserne des pompiers ----
+# The Condamine fire station (Centre de secours principal, 11 Avenue du
+# Port, 1993; the État-Major of the Corps des sapeurs-pompiers, OSM way
+# 390066683). A seven-storey U round the drill yard, which lies down at the
+# port's level (4.8 m NGF) and opens east toward Bd Albert 1er, while Avenue
+# du Port runs past the south side 7-8 m higher. The LiDAR (2021) and the
+# 20 cm photo give its plan: four pavilions, each under its own red-tiled
+# hip roof (eaves 27.9, ridges 31.7-32.6), joined by flat roof walks at the
+# eaves; a lower terrace (25.3) at the east end. Street photos (Mapillary
+# 522978605547197, 199880768493179, 2019, from Avenue du Port;
+# 4068843533179969 and 1938222806330779, 2016, from the Rock;
+# 2906738552873761, 2015, the night shot of the sign) give its face: a
+# 1990s post-modern block of sand-ochre stucco, plain dark windows in pale
+# surrounds, a cream cornice, and stacked maroon loggias: open ones in a
+# thin red-brown frame capped by a little gable, and closed bay windows of
+# maroon panels and glass with cut corners, standing on a deep pale corbel.
+# "SAPEURS POMPIERS" in letters on the south-east pavilion, by a lit door.
+# The engine doors in the yard (not photographed) are guessed: red.
+CASERNE = "BATIMENT0000000074074405"
+CAS_OFF = (1056000.0, 6302500.0)
+CAS_EAVE = 27.9
+CAS_FLOORS = (6.6, 9.65, 12.7, 15.75, 18.8, 21.85, 24.9)     # floor levels, m NGF (3.05 m storeys)
+# The eaves-level plan (LiDAR at 26.6 m and over, traced and tidied), metres
+# from CAS_OFF, anticlockwise.
+CAS_PLAN = [(95.1, 85.8), (94.0, 92.7), (108.3, 110.0), (112.5, 109.6), (116.4, 109.3), (120.9, 104.8),
+            (120.9, 96.8), (114.8, 92.0), (113.9, 89.8), (114.9, 72.3), (116.9, 60.7), (125.5, 52.3),
+            (128.5, 51.5), (131.5, 54.0), (133.1, 60.3), (136.4, 64.5), (140.5, 66.7), (151.3, 55.5),
+            (133.1, 36.8), (128.6, 41.2), (119.0, 41.2), (99.4, 57.0), (97.2, 64.0)]
+# The hip roofs: the red tiles in the 20 cm photo, moved back by its lean
+# onto the LiDAR (-1.5, +2.5 m), as rectangles.
+CAS_ROOFS = {"nw": [(116.8, 100.8), (104.6, 86.1), (96.3, 92.9), (108.5, 107.7)],
+             "w": [(98.6, 65.7), (96.8, 84.4), (112.1, 85.8), (113.8, 67.2)],
+             "sw": [(118.1, 43.6), (101.6, 57.2), (108.0, 65.0), (124.5, 51.4)],
+             "se": [(124.5, 47.0), (140.6, 64.4), (149.1, 56.4), (133.0, 39.1)]}
+# The east terrace (LiDAR 24-26.8 m) between the station and Bd Albert 1er.
+CAS_ANNEX = [(140.5, 66.7), (144.5, 72.5), (156.5, 70.0), (154.5, 59.5), (151.3, 55.5)]
+CAS_ANNEX_TOP = 25.3
+# The pavilion north-east of the yard: its lower block (LiDAR 23.5 m and
+# over) and the hip roof of its top storey (the photo, moved back).
+CAS_NE = "BATIMENT0000000074074402"
+CAS_NE_LOW = [(138.0, 77.0), (132.0, 80.5), (124.5, 88.5), (126.5, 95.0), (129.0, 97.5), (136.5, 100.0),
+              (141.5, 98.5), (148.0, 92.5), (148.5, 89.0), (144.0, 83.5)]
+CAS_NE_ROOF = [(137.0, 79.6), (127.6, 87.9), (136.6, 98.1), (145.9, 89.8)]
+# The drill yard and its way out east (the walls round it face the yard).
+CAS_YARD = [(114.8, 92.5), (115.2, 73.0), (117.5, 61.0), (122.5, 56.5), (125.5, 52.3), (128.5, 51.5),
+            (131.5, 54.0), (133.0, 61.0), (137.0, 65.5), (140.5, 67.5), (144.5, 73.0), (156.5, 70.5), (165.0, 78.0),
+            (150.0, 100.0), (125.0, 100.0)]
+CAS_STUCCO = "#d6bf98"        # sand ochre (photos, overcast 2019 / sunny 2016)
+CAS_CREAM = "#efe5cf"         # cornice, surrounds, corbels, balustrades
+CAS_MAROON = "#7e2f26"        # loggia frames and bay-window panels
+CAS_TILE = "#b65d3c"
+CAS_DOOR = "#a72a26"          # the engine doors (guessed)
+CAS_SIGN = "SAPEURS POMPIERS"
+
+_RAS_FONT.update({"P": ("110", "101", "110", "100", "100"), "U": ("101", "101", "101", "101", "111"),
+                  "O": ("010", "101", "101", "101", "010"), "M": ("101", "111", "111", "101", "101"),
+                  "I": ("111", "010", "010", "010", "111")})
+
+
+def cas_xy(pts):
+    return [(CAS_OFF[0] + x, CAS_OFF[1] + y) for x, y in pts]
+
+
+def cas_plan():
+    return orient(Polygon(cas_xy(CAS_PLAN)), 1.0)
+
+
+def _cas_ground(mntR, a, b, lo=4.6):
+    q = np.linspace(0.0, 1.0, 7)
+    xs, ys = a[0] + (b[0] - a[0]) * q, a[1] + (b[1] - a[1]) * q
+    out = np.array([b[1] - a[1], a[0] - b[0]], float)
+    out /= np.linalg.norm(out) + 1e-9
+    # The ground just outside the wall (the LiDAR hugs the building's foot).
+    z = mntR.sample(xs + out[0] * 1.5, ys + out[1] * 1.5)
+    z = z[np.isfinite(z)]
+    return max(lo, float(z.min())) if len(z) else 8.0
+
+
+def _cas_window(F, s, z0, w, h, glass, cream, cell, fl):
+    """A plain window on the face t = 0 of F (facing +t): pale surround,
+    sill, dark glass."""
+    F.glass("+t", 0.0, s - w / 2, s + w / 2, z0, z0 + h, cell, fl)
+    b = 0.16
+    F.slab("+t", 0.0, s - w / 2 - b, s + w / 2 + b, z0 + h, z0 + h + b, 0.06, cream)
+    F.slab("+t", 0.0, s - w / 2 - b, s - w / 2, z0, z0 + h, 0.06, cream, sides=False)
+    F.slab("+t", 0.0, s + w / 2, s + w / 2 + b, z0, z0 + h, 0.06, cream, sides=False)
+    F.slab("+t", 0.0, s - w / 2 - b - 0.05, s + w / 2 + b + 0.05, z0 - 0.12, z0, 0.12, cream)
+
+
+def _cas_frame_loggia(F, s, w, z_lo, z_hi, maroon, cream, wall, glass_cell):
+    """An open loggia stack: a pale corbel slab and solid balustrade per
+    floor, set in a thin maroon frame of two posts, a beam at each floor
+    and a little gable on top."""
+    d = 1.35
+    a, b = s - w / 2, s + w / 2
+    floors = [z for z in CAS_FLOORS if z_lo - 0.01 <= z < z_hi - 1.0]
+    for i, z in enumerate(floors):
+        F.box(a, b, 0.0, d, z - 0.22, z, cream, bottom=True)                          # slab
+        F.box(a + 0.08, b - 0.08, d - 0.14, d - 0.02, z, z + 1.0, cream, bottom=False)  # balustrade
+        F.box(a + 0.08, a + 0.2, 0.0, d - 0.14, z, z + 1.0, cream * 0.95, bottom=False)
+        F.box(b - 0.2, b - 0.08, 0.0, d - 0.14, z, z + 1.0, cream * 0.95, bottom=False)
+        F.box(a - 0.04, b + 0.04, d - 0.06, d + 0.12, z + 2.55, z + 2.75, maroon, bottom=True)   # beam
+        # The French window behind it.
+        F.glass("+t", 0.0, s - w / 2 + 0.5, s + w / 2 - 0.5, z + 0.1, z + 2.4, glass_cell, i)
+    top = CAS_EAVE + 1.3
+    for sp in (a, b - 0.18):
+        F.box(sp, sp + 0.18, d - 0.06, d + 0.12, (floors[0] - 0.22) if floors else z_lo, top, maroon, bottom=True)
+        F.box(sp, sp + 0.18, 0.0, d + 0.12, top - 0.18, top, maroon)                   # back to the wall
+    # The gable: two sloping maroon boards over the frame's head.
+    for sg in (-1, 1):
+        x0, x1 = (a - 0.15, s) if sg < 0 else (s, b + 0.15)
+        z0, z1 = (top, top + 0.9) if sg < 0 else (top + 0.9, top)
+        F.quad((x0, d + 0.14, z0), (x1, d + 0.14, z1), (x1, d + 0.14, z1 + 0.2), (x0, d + 0.14, z0 + 0.2),
+               maroon, (0, 1, 0))
+        F.quad((x0, d + 0.14, z0 + 0.2), (x1, d + 0.14, z1 + 0.2), (x1, -0.05, z1 + 0.2), (x0, -0.05, z0 + 0.2),
+               maroon * 0.9, (0, 0, 1))
+
+
+def _cas_bay(F, s, w, z_lo, z_hi, maroon, cream, glass_cell):
+    """A closed bay window stack with cut corners: per floor a maroon
+    panel up to the sill, glass above it between maroon mullions; a deep
+    pale corbel under the first floor and a pale cap on top."""
+    d, c = 1.0, 0.55
+    a, b = s - w / 2, s + w / 2
+    # Plan of the bay: wall at t = 0, front at t = d, corners cut by c.
+    P = [(a, 0.0), (a + c, d), (b - c, d), (b, 0.0)]
+    floors = [z for z in CAS_FLOORS if z_lo - 0.01 <= z < z_hi - 1.0]
+    if not floors:
+        return
+    zt = floors[-1] + 3.05
+    for i, z in enumerate(floors):
+        for (s0, t0), (s1, t1) in zip(P[:-1], P[1:]):
+            n = (t1 - t0, -(s1 - s0), 0)
+            F.quad((s0, t0, z), (s1, t1, z), (s1, t1, z + 1.0), (s0, t0, z + 1.0), maroon, n)
+            F.quad((s0, t0, z + 2.65), (s1, t1, z + 2.65), (s1, t1, z + 3.05), (s0, t0, z + 3.05), maroon * 0.92, n)
+            # glass between, slightly in
+            L = math.hypot(s1 - s0, t1 - t0)
+            ux, ut = (s1 - s0) / L, (t1 - t0) / L
+            nx, nt = ut, -ux
+            g = [(s0 - nx * 0.05, t0 - nt * 0.05), (s1 - nx * 0.05, t1 - nt * 0.05)]
+            Pg = [F.E(g[0][0], g[0][1], z + 1.0), F.E(g[1][0], g[1][1], z + 1.0),
+                  F.E(g[1][0], g[1][1], z + 2.65), F.E(g[0][0], g[0][1], z + 2.65)]
+            uvs = [np.array([[glass_cell + 0.06, i + 0.18]]), np.array([[glass_cell + 0.94, i + 0.18]]),
+                   np.array([[glass_cell + 0.94, i + 0.9]]), np.array([[glass_cell + 0.06, i + 0.9]])]
+            _quad_uv(F.m, *Pg, np.array(hexrgb("#4d5a63")), F.want((s0 + s1) / 2, (t0 + t1) / 2, z + 1.8, nx, nt, 0),
+                     uvs, kind=WALL_GLASS, style=S_GLASS)
+        # Mullions at the corners and the middle of the front.
+        for (sm, tm) in P[1:-1] + [((a + b) / 2, d)]:
+            F.box(sm - 0.07, sm + 0.07, tm - 0.12, tm + 0.02, z + 1.0, z + 2.65, maroon * 0.85, top=False)
+    # Corbel under, cap over.
+    for z0, z1, sh in ((floors[0] - 0.7, floors[0], 1.0), (zt, zt + 0.25, 1.05)):
+        F.box(a - 0.1, b + 0.1, 0.0, d + 0.15, z0, z1, cream * sh, bottom=True)
+
+
+def _cas_door(F, s, w, z0, h, red, cream, dark):
+    """An engine door: a pale frame, a red roller door with its slats."""
+    F.slab("+t", 0.08, s - w / 2 - 0.3, s + w / 2 + 0.3, z0 + h, z0 + h + 0.35, 0.1, cream)
+    F.slab("+t", 0.08, s - w / 2 - 0.3, s - w / 2, z0, z0 + h, 0.1, cream, sides=False)
+    F.slab("+t", 0.08, s + w / 2, s + w / 2 + 0.3, z0, z0 + h, 0.1, cream, sides=False)
+    F.face_quad("+t", 0.08, s - w / 2, s + w / 2, z0, z0 + h, red, out=0.03)
+    for k in range(1, int(h / 0.45)):
+        F.face_quad("+t", 0.08, s - w / 2, s + w / 2, z0 + k * 0.45, z0 + k * 0.45 + 0.05, red * 0.78, out=0.04)
+    F.face_quad("+t", 0.08, s - w / 2 + 0.6, s + w / 2 - 0.6, z0 + h - 1.4, z0 + h - 0.8, dark, out=0.045)
+
+
+def _cas_faces(m, poly, eave, mntR, yard, cnt, loggias=True, sign=False, zfrom=None):
+    """Dress the walls of `poly` up to `eave`: stucco, cornice, parapet,
+    a pale base, windows in pale surrounds on CAS_FLOORS, engine doors on
+    the yard, maroon loggia stacks on the long street faces. Returns the
+    longest street face east of the yard (for the sign) or None. zfrom: a
+    storey set back on a lower roof, its walls from there up."""
+    wall = np.array(hexrgb(CAS_STUCCO), float)
+    cream = np.array(hexrgb(CAS_CREAM), float)
+    maroon = np.array(hexrgb(CAS_MAROON), float)
+    red = np.array(hexrgb(CAS_DOOR), float)
+    dark = np.array(hexrgb("#2b3034"), float)
+    stone = np.array(hexrgb("#e6dcc6"), float)
+    ring = np.asarray(orient(poly, 1.0).exterior.coords)[:, :2]
+    best = None
+    for A, B in zip(ring[:-1], ring[1:]):
+        L = float(np.linalg.norm(B - A))
+        if L < 0.4:
+            continue
+        F = Frame(m, A, B - A)
+        mid = (A + B) / 2
+        in_yard = yard.contains(Point(*(mid + F.v * 1.2)))
+        g = _cas_ground(mntR, A, B) if zfrom is None else zfrom
+        zb = g - 0.6 if zfrom is None else zfrom
+        # The wall, the cornice and the parapet round the roof walk.
+        F.quad((0, 0, zb), (L, 0, zb), (L, 0, eave), (0, 0, eave), wall, (0, 1, 0))
+        F.box(-0.02, L + 0.02, 0.0, 0.3, eave - 0.45, eave, cream, bottom=True)
+        F.box(0.0, L, -0.25, 0.05, eave, eave + 0.75, cream * 0.97)
+        if L < 2.6:
+            continue
+        nb = max(1, int(round(L / 3.3)))
+        bw = L / nb
+        # Ground floor: a pale stone base up to the first floor above the
+        # ground, with shop-high windows (the street), or engine doors (yard).
+        f_first = next((z for z in CAS_FLOORS if z > g + 2.9), CAS_FLOORS[-1])
+        if zfrom is not None:
+            f_first = next((z for z in CAS_FLOORS if z >= zfrom - 0.5), CAS_FLOORS[-1])
+        else:
+            F.box(-0.02, L + 0.02, 0.0, 0.08, zb, f_first - 0.25, stone, bottom=False, sides="T")
+            F.box(-0.02, L + 0.02, 0.0, 0.16, f_first - 0.4, f_first - 0.15, cream, bottom=True)
+        if zfrom is None and in_yard and g < 6.0 and L > 6.0:
+            nd = max(1, int((L - 1.0) // 4.6))
+            dw = (L - 1.0) / nd
+            for k in range(nd):
+                _cas_door(F, 0.5 + (k + 0.5) * dw, min(3.6, dw - 0.9), g, min(4.2, f_first - g - 0.9), red, cream, dark)
+                cnt["doors"] += 1
+        elif zfrom is None:
+            for k in range(nb):
+                sc = (k + 0.5) * bw
+                h_ = f_first - 0.55 - (g + 0.05)
+                if h_ > 1.6:
+                    F.glass("+t", 0.08, sc - min(0.9, bw * 0.3), sc + min(0.9, bw * 0.3), g + 0.05, g + 0.05 + h_, k, 0)
+        # Which bays carry a loggia stack: never on the yard; on a long
+        # face a closed bay in the middle and open loggias toward the ends.
+        kinds = {}
+        if loggias and not in_yard:
+            if nb >= 5:
+                kinds = {nb // 2: "bay", 1: "frame", nb - 2: "frame"}
+            elif nb >= 3:
+                kinds = {nb // 2: "frame"}
+        for k in range(nb):
+            sc = (k + 0.5) * bw
+            kind = kinds.get(k)
+            if kind == "bay":
+                _cas_bay(F, sc, min(3.4, bw * 1.05), f_first, eave, maroon, cream, k)
+                cnt["bays"] += 1
+                continue
+            if kind == "frame":
+                _cas_frame_loggia(F, sc, min(2.9, bw * 0.95), f_first, eave, maroon, cream, wall, k)
+                cnt["loggias"] += 1
+                continue
+            w = min(1.25, bw * 0.42)
+            for i, z in enumerate(CAS_FLOORS):
+                if z < f_first - 0.01 or z + 2.4 > eave - 0.5:
+                    continue
+                _cas_window(F, sc, z + 0.9, w, 1.45, dark, cream, k, i)
+                cnt["windows"] += 1
+        if sign and not in_yard and mid[0] > CAS_OFF[0] + 135 and mid[1] < CAS_OFF[1] + 50 and (
+                best is None or L > best[0]):
+            best = (L, F, g)
+    return best
+
+
+def _cas_hip(m, pts, eave, rnd):
+    """A red-tiled hip roof over the rectangle pts (metres from CAS_OFF) on
+    a low cream wall, with two chimney stacks."""
+    rp = orient(Polygon(cas_xy(pts)), 1.0)
+    over = orient(rp.buffer(-0.4, join_style=2), 1.0)
+    slope = math.tan(math.radians(30))
+    t = skeleton_roof(over, eave + 0.55, slope, 99 / slope, dt=0.4)
+    if t is not None:
+        vv, zz, tri = t
+        zz = np.minimum(zz, eave + 0.55 + 4.4)
+        Q = enu_fast(vv[:, 0], vv[:, 1], zz)
+        m.tri(Q[tri[:, 0]], Q[tri[:, 1]], Q[tri[:, 2]], np.array(hexrgb(CAS_TILE), float) * rnd.uniform(0.95, 1.03),
+              ROOF_TILE)
+    cream = np.array(hexrgb(CAS_CREAM), float)
+    add_walls(m, over, eave, eave + 0.55, eave, 10, cream * 0.96, PLAIN, min_edge=0.05)
+    c = np.asarray(rp.centroid.coords[0])
+    for _ in range(2):
+        q = c + rnd.uniform(-3.0, 3.0, 2)
+        _box(m, q[0], q[1], (1, 0), 0.7, 0.7, eave + 3.0, eave + 5.4, cream)
+
+
+def caserne(m, mntR, stats):
+    """The Condamine fire station, built piece by piece. Returns its plan
+    for the building mask."""
+    rnd = rng_for(CASERNE)
+    plan = cas_plan()
+    yard = Polygon(cas_xy(CAS_YARD)).buffer(1.0)
+    cream = np.array(hexrgb(CAS_CREAM), float)
+    roof_c = np.array(hexrgb("#cfc6b4"), float)
+    cnt = {"windows": 0, "loggias": 0, "bays": 0, "doors": 0}
+    best = _cas_faces(m, plan, CAS_EAVE, mntR, yard, cnt, sign=True)
+    if best is not None:
+        # Letters on the ground floor's stone (left of the bay window's
+        # corbel), the lit door to their right.
+        L, F, g = best
+        f_first = next((z for z in CAS_FLOORS if z > g + 2.9), CAS_FLOORS[-1])
+        ras_sign(F, L * 0.27, 0.1, f_first - 1.75, CAS_SIGN, h=0.6, out=1.0, ink="#24272b", plate=False)
+        sd = L * 0.64
+        F.box(sd - 1.2, sd + 1.2, 0.0, 0.3, g - 0.3, g + 2.7, cream)
+        F.box(sd - 1.6, sd + 1.6, 0.0, 1.4, g + 2.7, g + 2.9, cream * 0.95, bottom=True)        # canopy
+        F.glass("+t", 0.3, sd - 0.85, sd + 0.85, g, g + 2.4, 0, 0, col="#f2efd8")
+    # The roof walk at the eaves and the four hip roofs.
+    add_roof(m, plan, CAS_EAVE, roof_c, False)
+    for pts in CAS_ROOFS.values():
+        _cas_hip(m, pts, CAS_EAVE, rnd)
+    # The east terrace: one storey lower, with a railing.
+    an = orient(Polygon(cas_xy(CAS_ANNEX)), 1.0)
+    _cas_faces(m, an, CAS_ANNEX_TOP, mntR, yard, cnt, loggias=False)
+    ring = np.asarray(an.exterior.coords)[:, :2]
+    railing(m, ring[:-1], ring[1:], np.full(len(ring) - 1, CAS_ANNEX_TOP + 0.75), "#e9e2d2", h=1.0)
+    add_roof(m, an, CAS_ANNEX_TOP, roof_c, False)
+    stats["caserne"] = dict(cnt, sign=best is not None)
+    return unary_union([plan, an])
+
+
+def cas_neighbour(m, mntR, stats):
+    """The pavilion north-east of the yard (BD TOPO 74074402, the theatre on
+    OSM), the same 1993 ensemble: a lower block (terraces at 25.3 with roof
+    gardens) round a top storey under its own hip roof."""
+    rnd = rng_for(CAS_NE)
+    yard = Polygon(cas_xy(CAS_YARD)).buffer(1.0)
+    cnt = {"windows": 0, "loggias": 0, "bays": 0, "doors": 0}
+    low = orient(Polygon(cas_xy(CAS_NE_LOW)), 1.0)
+    high = orient(Polygon(cas_xy(CAS_NE_ROOF)).buffer(1.7, join_style=2), 1.0)
+    roof_c = np.array(hexrgb("#cfc6b4"), float)
+    _cas_faces(m, low, CAS_ANNEX_TOP, mntR, yard, cnt)
+    add_roof(m, low, CAS_ANNEX_TOP, roof_c, False)
+    _cas_faces(m, high, CAS_EAVE, mntR, yard, cnt, loggias=False, zfrom=CAS_ANNEX_TOP)
+    add_roof(m, high, CAS_EAVE, roof_c, False)
+    _cas_hip(m, CAS_NE_ROOF, CAS_EAVE, rnd)
+    # Planters and white parasols on the terraces (the photo's white dots).
+    terr = low.difference(high.buffer(0.6))
+    green = np.array(hexrgb("#5f7f45"), float)
+    for q in to_polys(terr):
+        if q.area < 6:
+            continue
+        for _ in range(int(q.area // 25) + 1):
+            pt = q.representative_point()
+            x, y = pt.x + rnd.uniform(-1.5, 1.5), pt.y + rnd.uniform(-1.5, 1.5)
+            if not q.contains(Point(x, y)):
+                continue
+            _box(m, x, y, (1, 0), 1.2, 0.6, CAS_ANNEX_TOP, CAS_ANNEX_TOP + 0.6, np.array(hexrgb(CAS_CREAM), float))
+            add_tree(m, x, y, CAS_ANNEX_TOP + 0.6, rnd.uniform(1.2, 1.9), rnd.uniform(0.5, 0.8), "broad", rnd)
+    stats["caserne_ne"] = cnt
+    return unary_union([low, high])
 
 
 def qant_frame(m=None):
