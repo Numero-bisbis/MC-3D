@@ -7998,6 +7998,8 @@ def bridges(m, ways, mns, mnt):
         if ls.length < 4 or not box(X0, Y0, X1, Y1).buffer(-2).intersects(ls):
             continue
         foot = t.get("highway") in ("footway", "steps", "cycleway", "path", "pedestrian")
+        if foot and ls.distance(Point(*PR_MID)) < 3.0 and abs(ls.length - PR_L) < 6.0:
+            continue                  # the Passerelle Rocher: passerelle_rocher() builds it
         ss = np.linspace(0, ls.length, max(3, int(ls.length / 1.5) + 1))
         q = shapely.line_interpolate_point(ls, ss)
         bx, by = shapely.get_x(q), shapely.get_y(q)
@@ -8140,6 +8142,104 @@ def bridges(m, ways, mns, mnt):
                 pt_["zr"] = float(z[int(np.argmin(d_))])
         n_ += 1
     return n_
+
+
+# ------------------------------------------------------ Passerelle Rocher ----
+# The footbridge over the Rascasse road at the west end of Port Hercule
+# (OSM 167625745, layer 1, its lift "Ilôt 1 - Passerelle rocher" at the
+# quay end). It is straight and level: from the terrace of the Îlot
+# Rascasse buildings (BD TOPO 74074371) across the road to a lift tower
+# standing among the pines on the quay's red pavement. bridges() would
+# carry its deck down onto the quay's footways and smooth it into a long
+# ramp; it is built here instead.
+#   LiDAR (2021): deck walk 11.0 m (one level from the terrace to the far
+#   end), road under it 4.1, so about 5.7 m of clearance; deck 3.2 m wide
+#   centred on the OSM line; the tower about 4.4 m square, centred where
+#   the OSM line ends (20 cm photo).
+#   Look (Mapillary 2016-03-10 1584840938381165, 2019-04-24 144098054366412,
+#   2025-08-11 1871842403395629 / 1084871946759830): a white box girder
+#   with a pale soffit, frameless glass balustrades with a steel handrail;
+#   the tower a cream concrete frame with the glass lift shaft (blue-green)
+#   on its faces, pines growing round its foot in a low planter.
+PR_A = (1056158.1, 6302604.1)          # OSM end on the Îlot terrace
+PR_B = (1056176.5, 6302624.1)          # OSM end at the lift (node 1790048595)
+PR_MID = ((PR_A[0] + PR_B[0]) / 2, (PR_A[1] + PR_B[1]) / 2)
+PR_L = math.hypot(PR_B[0] - PR_A[0], PR_B[1] - PR_A[1])
+PR_Z = 10.95                            # deck walking surface (m NGF)
+PR_W = 3.2                              # deck width
+PR_TS, PR_TW = 28.4, 4.4                # tower centre along the deck, its side
+
+
+def passerelle_rocher(m, mntR, stats):
+    """The Passerelle Rocher: level deck, glass rails, lift tower."""
+    F = Frame(m, PR_A, (PR_B[0] - PR_A[0], PR_B[1] - PR_A[1]))
+    white = np.array(hexrgb("#eceae3"))
+    soffit = np.array(hexrgb("#c8c4ba"))
+    floor_ = np.array(hexrgb("#a9a398"))
+    cream = np.array(hexrgb("#e3d9c3"))
+    glass_rail = np.array(hexrgb("#cfdddd"))
+    steel = np.array(hexrgb("#7d8489"))
+    hw = PR_W / 2
+    z0, zt = PR_Z, PR_Z + 0.06
+    zb = PR_Z - 1.05                    # underside of the girder
+    s0, s1 = -1.6, PR_TS - PR_TW / 2    # from inside the terrace's edge to the tower's face
+    # The girder: walking floor, white fascias, soffit, closed end in the terrace.
+    F.quad((s0, -hw, zt), (s1, -hw, zt), (s1, hw, zt), (s0, hw, zt), floor_, (0, 0, 1))
+    F.box(s0, s1, -hw, hw, zb, zt - 0.02, white, top=False, bottom=True, sides="tT")
+    F.quad((s0, -hw, zb), (s1, -hw, zb), (s1, hw, zb), (s0, hw, zb), soffit, (0, 0, -1))
+    # A slim drip line along the fascia's foot and a capping on its top edge.
+    for sg in (-1, 1):
+        t_ = sg * hw
+        F.slab("+t" if sg > 0 else "-t", t_, s0, s1, zb, zb + 0.12, 0.05, soffit)
+        F.slab("+t" if sg > 0 else "-t", t_, s0, s1, zt - 0.02, zt + 0.1, 0.04, white * 1.02)
+    # The frameless glass balustrades, both faces drawn, and the handrail.
+    for sg in (-1, 1):
+        tg = sg * (hw - 0.12)
+        for tt, nn in ((tg + 0.01 * sg, (0, sg, 0)), (tg - 0.01 * sg, (0, -sg, 0))):
+            F.quad((s0, tt, zt + 0.1), (s1, tt, zt + 0.1), (s1, tt, zt + 1.08), (s0, tt, zt + 1.08), glass_rail, nn)
+        F.box(s0, s1, tg - 0.04, tg + 0.04, zt + 1.08, zt + 1.16, steel, top=True, bottom=True, sides="tT")
+        # Glass panel joints, every 1.5 m.
+        for sj in np.arange(s0 + 1.5, s1 - 0.5, 1.5):
+            F.box(sj - 0.02, sj + 0.02, tg - 0.03, tg + 0.03, zt + 0.1, zt + 1.08, steel * 0.9, top=False)
+    # The lift tower, on the quay among the pines.
+    ts0, ts1 = PR_TS - PR_TW / 2, PR_TS + PR_TW / 2
+    tt0, tt1 = -PR_TW / 2, PR_TW / 2
+    g = float(np.nanmin(mntR.sample(*np.array([F.xy(a, b) for a in (ts0, ts1) for b in (tt0, tt1)]).T)))
+    g = g if np.isfinite(g) else 4.4
+    ztop = PR_Z + 2.7                   # the lift's machine head over the deck
+    pier = 0.45
+    # Corner piers and the concrete bands: plinth, deck level, head.
+    for a in (ts0, ts1 - pier):
+        for b in (tt0, tt1 - pier):
+            F.box(a, a + pier, b, b + pier, g - 0.3, ztop, cream)
+    F.box(ts0, ts1, tt0, tt1, g - 0.3, g + 0.35, cream * 0.96, top=False)
+    F.box(ts0, ts1, tt0, tt1, zb, zt + 0.1, cream, top=False)
+    F.box(ts0 - 0.15, ts1 + 0.15, tt0 - 0.15, tt1 + 0.15, ztop - 0.5, ztop, cream * 1.02, bottom=True)
+    # A low glazed machine-room lantern on the roof.
+    F.box(ts0 + 1.0, ts1 - 1.0, tt0 + 1.0, tt1 - 1.0, ztop, ztop + 0.6, cream * 0.95)
+    # The glass shaft walls between the piers (the deck's side: a door
+    # opening above the deck, cream wall under it).
+    k = 0
+    for face, c, a0, a1 in (("-t", tt0, ts0 + pier, ts1 - pier), ("+t", tt1, ts0 + pier, ts1 - pier),
+                            ("+s", ts1, tt0 + pier, tt1 - pier)):
+        for za, zz in ((g + 0.35, zb), (zt + 0.1, ztop - 0.5)):
+            F.glass(face, c, a0, a1, za, zz, k, 0, col="#5f8f93")
+            k += 1
+    F.face_quad("-s", ts0, tt0 + pier, tt1 - pier, g + 0.35, zb, cream * 0.93)
+    F.face_quad("-s", ts0, -hw + 0.05, hw - 0.05, zt + 0.1, zt + 2.25, np.array(hexrgb("#3a3f42")), out=0.02)
+    F.face_quad("-s", ts0, tt0 + pier, -hw + 0.05, zt + 0.1, ztop - 0.5, cream)
+    F.face_quad("-s", ts0, hw - 0.05, tt1 - pier, zt + 0.1, ztop - 0.5, cream)
+    F.face_quad("-s", ts0, -hw + 0.05, hw - 0.05, zt + 2.25, ztop - 0.5, cream)
+    # Lift doors at the quay (the quay side, away from the road).
+    F.face_quad("+s", ts1, -0.6, 0.6, g + 0.35, g + 2.4, np.array(hexrgb("#8d9497")), out=0.04)
+    # The low planter round its foot, where the pines grow.
+    po, pw, ph = 1.3, 0.35, 0.55
+    for a0, a1, b0, b1 in ((ts0 - po, ts1 + po, tt0 - po, tt0 - po + pw), (ts0 - po, ts1 + po, tt1 + po - pw, tt1 + po),
+                           (ts1 + po - pw, ts1 + po, tt0 - po, tt1 + po), (ts0 - po, ts0 - po + pw, tt0 - po, tt1 + po)):
+        F.box(a0, a1, b0, b1, g - 0.2, g + ph, np.array(hexrgb("#cdc4b2")))
+    stats["passerelle_rocher"] = {"deck_m": round(s1 - s0, 1), "deck_z": PR_Z, "tower_ground": round(g, 2),
+                                  "tower_top": round(ztop, 2)}
+    return 1
 
 
 # ------------------------------------------------------------------ trees ----
@@ -22231,6 +22331,7 @@ def main():
     piers(hm, ways, sea)
     print("quay walls…", quay_walls(hm, sea, mnt_f, stats))
     stats["bridges"] = bridges(bm, ways, mns, mnt)
+    print("Passerelle Rocher…", passerelle_rocher(bm, Raster(mnt_f), stats), stats.get("passerelle_rocher"))
     stats["diving_towers"] = pool_features(bm, ways, mnt_f)
     print("Hôtel Métropole…", metropole(bm, ways, Raster(mnt_f), mns, stats))
     sm = Mesh()

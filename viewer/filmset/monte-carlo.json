@@ -857,7 +857,7 @@
    ]
   ]
  ],
- "triangles": 6112476,
+ "triangles": 6111924,
  "tunnel": true,
  "drive": {
   "file": "monte-carlo-drive.png",
@@ -1046,7 +1046,13 @@
  "day_boats": 461,
  "sailing_yachts": 52,
  "quay_wall_m": 2471,
- "bridges": 47,
+ "bridges": 46,
+ "passerelle_rocher": {
+  "deck_m": 27.8,
+  "deck_z": 10.95,
+  "tower_ground": 4.1,
+  "tower_top": 13.65
+ },
  "diving_towers": 1,
  "metropole": {
   "parasols": 7,
