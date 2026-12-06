@@ -857,7 +857,7 @@
    ]
   ]
  ],
- "triangles": 6170975,
+ "triangles": 6170425,
  "tunnel": true,
  "drive": {
   "file": "monte-carlo-drive.png",
@@ -889,7 +889,7 @@
  "roof_plants": 107,
  "levels": 1009,
  "towers": 8,
- "trees": 7108,
+ "trees": 7107,
  "yachts": 954,
  "real_floors": 274,
  "styles": [
@@ -1096,7 +1096,7 @@
  "pool_parasols": 80,
  "pool_slide_loops": 2,
  "pool_diver": 1,
- "quai_pines": 35,
+ "quai_pines": 34,
  "milano_slab_tris": 536,
  "milano_balustrade_m": 78,
  "milano_wall_m": 92,
