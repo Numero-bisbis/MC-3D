@@ -104,8 +104,9 @@
    "balconies": "none"
   },
   "BATIMENT0000000074074436": {
-   "style": "loggia",
-   "seen": "1970s pink stone, balcony bands",
+   "style": "ribbon",
+   "seen": "Crédit Foncier de Monaco block (Bd Albert 1er / Rue Princesse Caroline): 1970s salmon-pink stone, balconies all along with glass and metal rails, orange and red awnings, arcaded shops at street level (Mapillary 2021-12-28, 2025-08-11). Was loggia #ceafaf, which read as a grey office block",
+   "colour": "#e7b39f",
    "balconies": "continuous",
    "depth": 1.3,
    "levels": 8
@@ -276,6 +277,12 @@
    "colour": "#e8e5de",
    "levels": 2,
    "balconies": "none"
+  },
+  "BATIMENT0000000074074463": {
+   "style": "shutter",
+   "seen": "south side of Rue Princesse Caroline: peach-pink render, cream louvred shutters, pale stone shop floor (Mapillary 2021-12-28 954389232155836)",
+   "colour": "#ecc4a6",
+   "shutters": "pale"
   }
  }
 }
