@@ -857,7 +857,7 @@
    ]
   ]
  ],
- "triangles": 6170425,
+ "triangles": 6194851,
  "tunnel": true,
  "drive": {
   "file": "monte-carlo-drive.png",
@@ -883,17 +883,17 @@
    ]
   ]
  },
- "buildings": 1006,
+ "buildings": 1004,
  "dropped": 7,
  "rooftop": 107,
  "roof_plants": 107,
- "levels": 1009,
+ "levels": 1007,
  "towers": 8,
  "trees": 7107,
  "yachts": 954,
  "real_floors": 274,
  "styles": [
-  332,
+  330,
   81,
   7,
   172,
@@ -913,7 +913,7 @@
  "qant_balcony_floors": 7,
  "qant_solar_panels": 137,
  "qant_roof_trees": 30,
- "landmarks": 17,
+ "landmarks": 18,
  "rascasse": {
   "arches": 15,
   "bays": 39,
@@ -938,6 +938,19 @@
   "top": 59.39,
   "storeys": 16,
   "bays": 9
+ },
+ "caserne_ne": {
+  "windows": 125,
+  "loggias": 0,
+  "bays": 0,
+  "doors": 8
+ },
+ "caserne": {
+  "windows": 376,
+  "loggias": 11,
+  "bays": 5,
+  "doors": 12,
+  "sign": true
  },
  "armes_arches": 33,
  "musee": {
@@ -1016,9 +1029,9 @@
   ],
   "s1": 64.0
  },
- "photo_facade_colours": 57,
+ "photo_facade_colours": 56,
  "photo_facade_types": 39,
- "photo_roofs": 961,
+ "photo_roofs": 959,
  "photo_lean": [
   3.3306690738754696e-16,
   -0.029999999999999694
@@ -1066,7 +1079,7 @@
  "west_quay_wall_m": 3419,
  "tunnel_portals": 47,
  "road_m": 119425,
- "kerb_m": 99815,
+ "kerb_m": 99818,
  "lamps": 2726,
  "spectators": 5470,
  "sidewalk_m2": 56769,
@@ -1129,8 +1142,8 @@
  "rocher_benches": 28,
  "palais_sq_m2": 1938,
  "palais_grey_m2": 1299,
- "rocher_sett_m2": 26400,
- "rocher_brick_m2": 734,
+ "rocher_sett_m2": 26402,
+ "rocher_brick_m2": 736,
  "barbe_m": 152,
  "barbe_steps": 94,
  "barbe_wall_m": 87,
@@ -1234,12 +1247,12 @@
   "ground": 730258,
   "roads": 359813,
   "buildings": 65480,
-  "trees": 1795816,
+  "trees": 1794644,
   "harbour": 67244,
   "photo roofs": 0
  },
- "roof_kit": 3209,
- "roof_texels_per_m": 3.86,
+ "roof_kit": 3232,
+ "roof_texels_per_m": 3.87,
  "sources": [
   "IGN LiDAR HD MNT/MNS (Etalab 2.0)",
   "IGN BD TOPO (Etalab 2.0)",
