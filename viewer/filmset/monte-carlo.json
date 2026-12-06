@@ -857,7 +857,7 @@
    ]
   ]
  ],
- "triangles": 6164481,
+ "triangles": 6112204,
  "tunnel": true,
  "drive": {
   "file": "monte-carlo-drive.png",
@@ -897,8 +897,8 @@
   81,
   7,
   172,
-  183,
-  158,
+  182,
+  159,
   1,
   48,
   22
@@ -977,7 +977,7 @@
  "mcb_rotunda": 7.22,
  "mcb_windows": 1053,
  "hdp": 1,
- "qant_port_roof_playground": 1,
+ "qant_port_roof_pitch": 1,
  "conseil_national": {
   "storeys_glazed": 832,
   "base": 46.0
@@ -1016,8 +1016,8 @@
   ],
   "s1": 64.0
  },
- "photo_facade_colours": 56,
- "photo_facade_types": 38,
+ "photo_facade_colours": 57,
+ "photo_facade_types": 39,
  "photo_roofs": 961,
  "photo_lean": [
   3.3306690738754696e-16,
@@ -1046,7 +1046,13 @@
  "day_boats": 461,
  "sailing_yachts": 52,
  "quay_wall_m": 2471,
- "bridges": 47,
+ "bridges": 46,
+ "passerelle_rocher": {
+  "deck_m": 27.8,
+  "deck_z": 10.95,
+  "tower_ground": 4.1,
+  "tower_top": 18.95
+ },
  "diving_towers": 1,
  "metropole": {
   "parasols": 7,
@@ -1147,15 +1153,11 @@
   "turf_m2": 429,
   "net_poles": 26
  },
- "ne_tip_bushes": 610,
+ "ne_tip_bushes": 229,
  "solarium_tiers": 6,
  "solarium_m": 143.0,
  "digue_m": 348.6,
  "digue_trees": 15,
- "esp_terrace_m2": 207,
- "esp_rail_m": 49.6,
- "esp_planters": 7,
- "esp_yard_boats": 4,
  "conda_ped_m2": 7747,
  "conda_sett_m2": 1742,
  "gastaud_m2": 1153,
@@ -1163,6 +1165,7 @@
  "gastaud_olives": 10,
  "gastaud_statue": 1,
  "conda_orange_trees": 67,
+ "conda_benches": 12,
  "larvotto": {
   "edge_m": 425,
   "beach_m2": 15776,
@@ -1190,9 +1193,9 @@
  "jg_mounds": 261,
  "jg_irises": 74,
  "jg": 1,
- "park_lawn_m2": 92189,
- "park_path_m2": 21196,
- "park_bed_m2": 70359,
+ "park_lawn_m2": 93505,
+ "park_path_m2": 21197,
+ "park_bed_m2": 71424,
  "park_flowers_m2": 2462,
  "park_paved_m2": 4532,
  "parks": 48,
