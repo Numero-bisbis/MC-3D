@@ -1232,6 +1232,12 @@ def paint_ground(ways, mnt, sea, bmask, canopy, ortho, shadow=None, roofs=None):
         for g_ in getattr(ln, "geoms", [ln]):
             if not g_.is_empty and g_.length > 1:
                 line(np.asarray(g_.coords), "#f1efe9", 0.5)
+    if QA_ANT is not None:
+        # Quai Antoine 1er: the pavement along the arcade, parking and the
+        # boat yard, the harbour lane, the red-brick promenade on the edge
+        # (the quay road itself is a road strip, see qant_setup).
+        for (s0_, s1_, q0_, q1_), col_ in QANT_PAINT:
+            poly([tuple(qant_xy(a_, b_)) for a_, b_ in ((s0_, q0_), (s1_, q0_), (s1_, q1_), (s0_, q1_))], col_)
     if QA is not None:
         # The quay at the foot of the wall: paving, not the lawn the
         # aerial photo's pines and awnings made of it.
@@ -3730,6 +3736,15 @@ def buildings(m, feats, mns, mnt, ortho, stats, facades, photo=None):
             if key == MILANO_CAFE and MILANO is not None:
                 footprint.append(orient(Polygon(MILANO_CAFE_PLAN), 1.0))     # milano() builds the café
                 continue
+            if key == QANT and QA_ANT is not None:
+                footprint.append(quai_antoine(m, mntR, stats))
+                stats["landmarks"] = stats.get("landmarks", 0) + 1
+                continue
+            if key == QANT_PORT and QA_ANT is not None:
+                footprint.append(qant_port_building(m, poly, mntR, stats))
+                continue
+            if key in QANT_PARTS and QA_ANT is not None:
+                continue            # (inside the Quai Antoine block's east end: quai_antoine() builds it)
             if key == RASCASSE:
                 footprint.append(rascasse(m, mntR, stats))
                 stats["landmarks"] = stats.get("landmarks", 0) + 1
@@ -12538,6 +12553,827 @@ def rascasse(m, mntR, stats):
     return orient(unary_union([poly, room]).buffer(0.05, join_style=2), 1.0)
 
 
+# ------------------------------------------------------ Quai Antoine 1er ----
+# The west quay of Port Hercule under Le Rocher, from La Rascasse to the
+# Digue, rebuilt by hand from the LiDAR (2021), the IGN 20 cm photo, BD TOPO,
+# OpenStreetMap and street photos (Mapillary 2019 drive along the quay,
+# 273475697810674 ... 512386856463266 eastbound, 524074428720187 ...
+# 2958202171118358 westbound; 2018 terraces 218394670093818, 813066729316588;
+# 2021 port building 924206238506216).
+#
+# The building (BD TOPO 74074354, "4/6/8 Quai Antoine 1er": the
+# International Hydrographic Organization, the Centre Scientifique, Quai des
+# Artistes, Stars'n'Bars, Monaco Marine...) is one 300 m block, its back
+# against the cliff under Avenue de la Quarantaine (12-16 m) and its front
+# on the quay (2 m): a salmon-pink stucco front over a deep arcade of round
+# arches, a white stone balcony with a balustrade over the arcade, five rows
+# of wide three-light windows, pale vertical stair strips, a set-back top
+# floor with roof terraces and solar panels; a red-tiled hip roof over its
+# west end; at its east end a taller pink block (32.6 m) and the white
+# travertine block with balconies, wavy white railings and red awnings.
+# LiDAR roofs, frame s along the front (west to east), q out to the harbour:
+#   s -12..58 tiled roof (eaves 23.3, ridge ~27.6); 58..88 eaves 23.3, rear
+#   block (q < -14) 27.8; 88..162 top floor 27.7 (solar panels); 162..240
+#   top floor 25.3 (roof garden); 240..262 pink, 32.6; 262..298 white, 32.6.
+# The quay (q 0..30, flat at 2.0 m): pavement along the arcade (0..3), the
+# two-lane quay road (3..10), parking and the boat yard (10..21), the
+# harbour lane (21..27), the red-brick promenade with bollards at the
+# water's edge (27..30). On it: the Quai des Artistes' pergola terrace
+# (s 18-36), the boat yard's teal Monaco Boat Service crane, the fenced
+# football / basketball pitch on artificial grass with its tall ball nets
+# (s 220-260, OSM 833339783), gangways down to every pontoon.
+QANT = "BATIMENT0000000074074354"
+QANT_PARTS = ("BATIMENT0000000074074345",)        # a strip inside the east block: built with it
+QANT_O = (1056282.0, 6302590.0)                  # the front's west corner (BD TOPO)
+QANT_U = (281.0, 99.0)                           # along the front, west to east
+QANT_S1 = 298.0                                  # the block's east end
+QANT_QUAY = 2.0                                  # m NGF, the quay (LiDAR 1.9-2.0)
+QANT_EAVE = 23.3
+QANT_EDGE = 30.0                                 # q of the quay's edge (OSM coastline 29.3-30.5)
+# (name, s0, s1, eaves, roof, setback of the top floor in q (None: none))
+QANT_SECTIONS = [("W", -14.0, 58.0, QANT_EAVE, 27.6, None),
+                 ("M1", 58.0, 88.0, QANT_EAVE, 27.8, 14.0),
+                 ("M2", 88.0, 162.0, QANT_EAVE, 27.7, 2.4),
+                 ("M3", 162.0, 240.0, QANT_EAVE, 25.3, 2.4),
+                 ("E1", 240.0, 262.0, 32.6, 32.6, None),
+                 ("E2", 262.0, QANT_S1 + 1.0, 32.6, 32.6, None)]
+QANT_PINK = "#f2c3ad"                             # salmon stucco (survey #f4c8ae, shade #e3a385)
+QANT_PIER = "#e8b49d"                             # the arcade's piers, a shade deeper
+QANT_WHITE = "#f1ece2"                            # balcony, balustrade, cornices, frames
+QANT_TRAV = "#e6dccb"                             # the east block's travertine
+QANT_STRIP = "#d9d4cb"                            # the pale stair strips
+QANT_PITCH = (219.5, 260.0, 10.4, 21.0)            # s0, s1, q0, q1 of the fenced pitch
+QANT_YARD = (176.0, 218.5)                        # s of the boat yard (boats on cradles)
+QANT_ARTISTES = (17.5, 36.5, 10.4, 21.0)          # the Quai des Artistes' pergola terrace
+QANT_PIERS = [(14.2, 19.6), (47.2, 49.7), (79.0, 83.0), (146.8, 149.6), (196.9, 199.5), (245.8, 248.4),
+              (280.4, 283.0), (314.2, 316.6), (326.7, 329.8)]  # pontoon roots at the quay (OSM piers)
+QA_ANT = None
+QANT_PAINT = [((-12.0, QANT_S1, -0.2, 3.1), "#d6cfc2"),
+              ((-8.0, QANT_S1, 10.0, 21.2), "#66676a"),
+              ((QANT_YARD[0] - 2.0, QANT_YARD[1], 10.0, 21.2), "#a39f97"),
+              ((-8.0, 332.0, 21.2, 27.0), "#58595c"),
+              ((-8.0, 332.0, 27.0, 30.4), "#8c5a48")]
+
+
+def qant_frame(m=None):
+    """The quay's frame. Frame's own t points south (into the building):
+    q = -t."""
+    return Frame(m, QANT_O, QANT_U)
+
+
+def qant_sq(x, y):
+    """(s, q) of Lambert-93 points."""
+    F = qant_frame()
+    d = np.column_stack([np.asarray(x, float) - F.O[0], np.asarray(y, float) - F.O[1]])
+    return d @ F.u, -(d @ F.v)
+
+
+def qant_xy(s, q):
+    F = qant_frame()
+    return F.xy(s, -q)
+
+
+def qant_poly_l93(p):
+    """A polygon in (s, q) to Lambert-93."""
+    def ring(c):
+        return [tuple(qant_xy(a, b)) for a, b in c]
+    return orient(Polygon(ring(p.exterior.coords), [ring(h.coords) for h in p.interiors]), 1.0)
+
+
+def qant_setup(ways, feats):
+    """The block's plan in (s, q) from BD TOPO, its volumes, the quay road
+    (a way of our own along the arcade: OSM maps only the harbour lane)."""
+    plan = None
+    for f in feats:
+        if f["properties"].get("cleabs") == QANT:
+            g = shapely.force_2d(shape(f["geometry"])).buffer(0)
+            pts = []
+            for q_ in to_polys(g):
+                c = np.asarray(q_.exterior.coords)
+                s_, qq = qant_sq(c[:, 0], c[:, 1])
+                pts.append(Polygon(np.column_stack([s_, qq])).buffer(0))
+            plan = unary_union(pts)
+    if plan is None:
+        return None
+    # The front is one straight line (q = 0): BD TOPO wobbles by 30 cm.
+    plan = plan.intersection(box(-30.0, -40.0, QANT_S1, 0.0)).union(
+        box(0.0, -1.0, QANT_S1 - 0.6, 0.0)).buffer(0.05, join_style=2).buffer(-0.05, join_style=2)
+    plan = orient(max(to_polys(plan), key=lambda p: p.area).simplify(0.25), 1.0)
+    vols = []
+    for name, s0, s1, eave, roof, setback in QANT_SECTIONS:
+        piece = plan.intersection(box(s0, -40.0, s1, 1.0))
+        for p in to_polys(piece):
+            if p.area < 5:
+                continue
+            p = orient(p, 1.0)
+            vols.append({"name": name, "poly": p, "z0": QANT_QUAY - 0.5, "z1": eave, "body": True})
+            if setback is not None and roof > eave + 0.5:
+                top = p.intersection(box(s0, -40.0, s1, -setback))
+                for t_ in to_polys(top):
+                    if t_.area > 5:
+                        vols.append({"name": name, "poly": orient(t_, 1.0), "z0": eave, "z1": roof, "body": False})
+    # The quay road along the arcade (the harbour lane is OSM's 4227216);
+    # OSM's service way along the east half (161887494) is this road.
+    road = [tuple(qant_xy(s_, 6.4)) for s_ in np.arange(-8.0, 262.1, 10.0)]
+    ways[:] = [w for w in ways if not (w[0].get("highway") == "service" and len(w[1]) > 3
+                                        and _qant_on_road(w[1]))]
+    ways.append(({"highway": "residential", "name": "Quai Antoine 1er", "lanes": "2", "width": "6.6",
+                  "surface": "asphalt", "qant": "yes"}, road, False))
+    return {"plan": plan, "vols": vols, "plan_l93": qant_poly_l93(plan)}
+
+
+def _qant_on_road(pts):
+    p = np.asarray(pts, float)
+    s_, q_ = qant_sq(p[:, 0], p[:, 1])
+    return bool(((s_ > 140) & (s_ < 270) & (np.abs(q_ - 3.2) < 1.2)).sum() >= 3)
+
+
+def qant_top(s, q, skip=None):
+    """The highest roof of the block at (s, q) (-inf outside), not
+    counting volume `skip`."""
+    best = -np.inf
+    pt = Point(s, q)
+    for v in QA_ANT["vols"]:
+        if v is skip:
+            continue
+        if v["poly"].buffer(0.02).contains(pt):
+            best = max(best, v["z1"])
+    return best
+
+
+def qant_busy(x, y):
+    """On the quay's pitch, the Quai des Artistes terrace or the boat yard."""
+    s, q = qant_sq(np.array([x]), np.array([y]))
+    s, q = float(s[0]), float(q[0])
+    for s0, s1, q0, q1 in (QANT_PITCH, QANT_ARTISTES, (QANT_YARD[0], QANT_YARD[1], 10.0, 21.5)):
+        if s0 - 1.5 < s < s1 + 1.5 and q0 - 1.0 < q < q1 + 1.0:
+            return True
+    return False
+
+
+QANT_PORT = "BATIMENT0000002009026511"            # the port building at the quay's east end
+QANT_PORT_ROOF = 10.1                             # m NGF: its roof pitch (LiDAR 10.0, fence 13)
+
+
+def qant_port_building(m, poly, mntR, stats):
+    """The port building at the east end of the quay (2018): dark timber
+    cladding, a glazed upper band, and on its roof an artificial-grass
+    five-a-side pitch inside tall ball nets (20 cm photo)."""
+    C = lambda h: np.array(hexrgb(h), float)
+    timber, dark, white = C("#5d4636"), C("#2b2c2e"), C("#f2f2ee")
+    turf = C("#3d7d3c")
+    poly = orient(poly, 1.0)
+    P = np.asarray(poly.exterior.coords)
+    gz = mntR.sample(P[:, 0], P[:, 1])
+    base = (float(np.nanmin(gz)) if np.isfinite(gz).any() else QANT_QUAY) - 0.4
+    zt = QANT_PORT_ROOF
+    A_, B_ = [], []
+    for a, b in zip(P[:-1], P[1:]):
+        L = float(np.hypot(*(b - a)))
+        if L < 0.3:
+            continue
+        Fw = Frame(m, a, b - a)
+        Fw.quad((0, 0, base), (L, 0, base), (L, 0, zt), (0, 0, zt), timber, (0, 1, 0))
+        # Boards: thin dark joints every 1.2 m; a glazed band under the roof.
+        for k in range(1, int(L // 1.2)):
+            Fw.box(k * L / int(L // 1.2) - 0.02, k * L / int(L // 1.2) + 0.02, 0.0, 0.03, base + 0.4, 6.6, dark, top=False)
+        nb = max(1, int(round(L / 2.0)))
+        for k in range(nb):
+            Fw.glass("+t", 0.0, k * L / nb + 0.06, (k + 1) * L / nb - 0.06, 6.9, zt - 0.6, k, 1)
+        Fw.box(-0.05, L + 0.05, -0.05, 0.25, zt - 0.6, zt + 0.35, dark)
+        A_.append(Fw.xy(0.0, -0.3))
+        B_.append(Fw.xy(L, -0.3))
+    add_roof(m, poly, zt, turf * 0.9, False)
+    # The pitch on the roof, in the quay's frame (s 323..349, q 8.5..19).
+    F = qant_frame(m)
+    s0, s1, q0, q1 = 323.5, 348.5, 8.5, 19.0
+    zl = zt + 0.04
+    for k in range(6):
+        a, b = s0 + k * (s1 - s0) / 6, s0 + (k + 1) * (s1 - s0) / 6
+        F.quad((a, -q0, zl), (b, -q0, zl), (b, -q1, zl), (a, -q1, zl), turf * (1.0 if k % 2 else 0.9), (0, 0, 1))
+    w = 0.1
+    for a0, b0, a1, b1 in ((s0, q0, s1, q0), (s0, q1, s1, q1)):
+        F.quad((a0, -(b0 - w), zl + 0.01), (a1, -(b1 - w), zl + 0.01), (a1, -(b1 + w), zl + 0.01), (a0, -(b0 + w), zl + 0.01),
+               white, (0, 0, 1))
+    for a0 in (s0, (s0 + s1) / 2, s1):
+        F.quad((a0 - w, -q0, zl + 0.01), (a0 + w, -q0, zl + 0.01), (a0 + w, -q1, zl + 0.01), (a0 - w, -q1, zl + 0.01),
+               white, (0, 0, 1))
+    for e, sg in ((s0, 1), (s1, -1)):
+        qm = (q0 + q1) / 2
+        F.box(e, e + sg * 0.08, -(qm + 1.5), -(qm + 1.4), zl, zl + 2.0, white)
+        F.box(e, e + sg * 0.08, -(qm - 1.4), -(qm - 1.5), zl, zl + 2.0, white)
+        F.box(e, e + sg * 0.08, -(qm + 1.5), -(qm - 1.5), zl + 1.92, zl + 2.0, white)
+    # Ball nets round the roof's edge on tall white poles.
+    if A_:
+        A_, B_ = np.array(A_), np.array(B_)
+        railing(m, A_, B_, np.full(len(A_), zt), "#1d2422", h=1.2)
+        railing(m, A_, B_, np.full(len(A_), zt + 1.2), "#dcdcd8", h=3.4)
+        for p_ in A_:
+            _cyl(m, p_[0], p_[1], zt, zt + 4.7, 0.06, white, 6)
+    stats["qant_port_roof_pitch"] = 1
+    return poly
+
+
+def qant_ground(mnt):
+    """The quay level under the arcade and in front (the LiDAR's terrain
+    slopes from the quay up to the avenue through the building), the floor
+    sunk inside the walls so the 3 m ground grid stays under the arcade."""
+    if QA_ANT is None:
+        return mnt
+    out = mnt.copy()
+    xs_ = [qant_xy(a, b) for a, b in ((-20, -30), (QANT_S1 + 5, -30), (QANT_S1 + 5, 32), (-20, 32))]
+    xs_ = np.array(xs_)
+    x0, y0 = xs_.min(0)
+    x1, y1 = xs_.max(0)
+    c0, c1 = int((x0 - X0) / RES), int((x1 - X0) / RES)
+    r0, r1 = int((Y1 - y1) / RES), int((Y1 - y0) / RES)
+    rr, cc = np.mgrid[r0:r1, c0:c1]
+    cx, cy = cell_xy(rr.ravel(), cc.ravel())
+    s, q = qant_sq(cx, cy)
+    sub = out[r0:r1, c0:c1].ravel()
+    ok = np.isfinite(sub)
+    inside = contains_xy(QA_ANT["plan"].buffer(-1.0), s, q) & (q > -24.5) & ok
+    sub[inside] = np.minimum(sub[inside], QANT_QUAY - 0.4)
+    front = (s > -10) & (s < QANT_S1 + 1) & (q > -4.5) & (q < 29.0) & ok
+    sub[front] = np.minimum(sub[front], QANT_QUAY - 0.05)
+    out[r0:r1, c0:c1] = sub.reshape(rr.shape)
+    return out
+
+
+def _qa_arch(Fw, a, r, rise, zs, ztop, c, depth, col, nseg=10):
+    """A round (or, rise < r, segmental-looking elliptic) arch in a face
+    plane t = c: the wall above its curve up to ztop, and its soffit back
+    to t = c - depth."""
+    th = np.linspace(math.pi, 0.0, nseg + 1)
+    pts = [(a + r * math.cos(x), zs + rise * math.sin(x)) for x in th]
+    for (s0, z0), (s1, z1) in zip(pts[:-1], pts[1:]):
+        Fw.quad((s0, c, z0), (s1, c, z1), (s1, c, ztop), (s0, c, ztop), col, (0, 1, 0))
+        sm, zm = (s0 + s1) / 2, (z0 + z1) / 2
+        Fw.quad((s0, c, z0), (s1, c, z1), (s1, c - depth, z1), (s0, c - depth, z0), col * 0.86,
+                (a - sm, 0, (zs - zm) * r / max(rise, 0.1)))
+
+
+def _qa_arcade(Fw, L, zb, zq, white, pier_col, shop_col, rnd, stats, travertine=False):
+    """The ground floor on the quay: piers, arches, a deep arcade with dark
+    shopfronts at its back, its ceiling and its floor. Returns the top of
+    the arcade's front wall."""
+    ztop = 8.4 if not travertine else 7.5
+    nb = max(1, int(round(L / (5.4 if not travertine else 7.2))))
+    B = L / nb
+    pw = 1.15 if not travertine else 1.0
+    r = (B - pw) / 2
+    rise = r if not travertine else 1.45
+    zs = (7.6 - rise) if not travertine else 5.7
+    deep = 3.6
+    dark = np.array(hexrgb("#2a2d30"), float)
+    for k in range(nb + 1):
+        s_ = k * B
+        Fw.box(max(0.0, s_ - pw / 2), min(L, s_ + pw / 2), -0.65, 0.0, zb, ztop, pier_col, top=False)
+        # A plinth and an impost band on each pier.
+        Fw.box(max(0.0, s_ - pw / 2 - 0.04), min(L, s_ + pw / 2 + 0.04), -0.69, 0.04, zq - 0.1, zq + 0.45,
+               pier_col * 0.93, top=True)
+        Fw.box(max(0.0, s_ - pw / 2 - 0.05), min(L, s_ + pw / 2 + 0.05), -0.7, 0.05, zs - 0.18, zs, white, top=True,
+               bottom=True)
+    for i in range(nb):
+        a = (i + 0.5) * B
+        _qa_arch(Fw, a, r, rise, zs, ztop, 0.0, 0.65, pier_col)
+        # The keystone.
+        Fw.box(a - 0.22, a + 0.22, -0.02, 0.07, zs + rise - 0.25, zs + rise + 0.35, white)
+        # The shopfront at the back of the arcade: dark glass between
+        # mullions, a fascia over it.
+        Fw.quad((i * B, -deep, zb), ((i + 1) * B, -deep, zb), ((i + 1) * B, -deep, zs + rise),
+                (i * B, -deep, zs + rise), pier_col * 0.97, (0, 1, 0))
+        g0, g1 = i * B + 0.5, (i + 1) * B - 0.5
+        Fw.glass("+t", -deep + 0.02, g0, g1, zq + 0.05, zq + 3.4, i, 0)
+        for k in range(1, 3):
+            sm = g0 + k * (g1 - g0) / 3
+            Fw.box(sm - 0.04, sm + 0.04, -deep, -deep + 0.1, zq, zq + 3.4, dark, top=False)
+        Fw.box(g0 - 0.05, g1 + 0.05, -deep, -deep + 0.12, zq + 3.4, zq + 3.95, shop_col * rnd.uniform(0.9, 1.05))
+    # The arcade's ceiling and floor (pale stone, the quay's level).
+    Fw.quad((0, -0.65, zs + rise + 0.02), (L, -0.65, zs + rise + 0.02), (L, -deep, zs + rise + 0.02),
+            (0, -deep, zs + rise + 0.02), white * 0.9, (0, 0, -1))
+    Fw.quad((0, 0.0, zq + 0.03), (L, 0.0, zq + 0.03), (L, -deep, zq + 0.03), (0, -deep, zq + 0.03),
+            np.array(hexrgb("#cfc8ba"), float), (0, 0, 1))
+    stats["qant_arches"] = stats.get("qant_arches", 0) + nb
+    return ztop
+
+
+def _qa_windows(Fw, L, z_lo, z_hi, frame, rnd, stats, floor0=8.6, fh=2.95, bay=3.6, strip=None, top_row=False,
+                doors=False):
+    """Rows of wide three-light windows (doors: full-height glass doors)
+    on face t = 0 between z_lo and z_hi, one per bay; a pale stair strip
+    every few bays (strip = its colour)."""
+    nw = int(L // bay)
+    if nw < 1:
+        return
+    off = (L - nw * bay) / 2
+    rows = []
+    k = 0
+    while True:
+        fz = floor0 + k * fh
+        if fz + (1.5 if doors else 2.35) > z_hi - 0.35:
+            break
+        if fz + 0.6 >= z_lo:
+            rows.append((k, fz))
+        k += 1
+    if not rows:
+        return
+    strips = set()
+    if strip is not None and nw >= 9:
+        strips = {i for i in range(4, nw - 2, 9)}
+    for i in range(nw):
+        a = off + (i + 0.5) * bay
+        if i in strips:
+            Fw.slab("+t", 0.0, a - 0.7, a + 0.7, rows[0][1] + 0.2, z_hi - 0.3, 0.12, strip)
+            for k, fz in rows:
+                Fw.glass("+t", 0.12, a - 0.35, a + 0.35, fz + 0.5, fz + 2.5, i, k)
+            continue
+        w = 2.55 if not doors else 2.1
+        for k, fz in rows:
+            z0, z1 = (fz + 0.85, fz + 2.35) if not doors else (fz + 0.1, min(fz + 2.6, z_hi - 0.45))
+            Fw.window("+t", 0.0, a, w, z0, z1, i, k, frame=frame, depth=0.07, band=0.1, sill=not doors)
+            for j in (1, 2):
+                sm = a - w / 2 + j * w / 3
+                Fw.slab("+t", 0.0, sm - 0.035, sm + 0.035, z0, z1, 0.05, frame)
+            stats["qant_windows"] = stats.get("qant_windows", 0) + 1
+
+
+def quai_antoine(m, mntR, stats):
+    """The Quai Antoine 1er block, volume by volume, face by face. Returns
+    its plan for the building mask."""
+    if QA_ANT is None:
+        return None
+    C = lambda h: np.array(hexrgb(h), float)
+    pink, pier, white, trav, stripc = C(QANT_PINK), C(QANT_PIER), C(QANT_WHITE), C(QANT_TRAV), C(QANT_STRIP)
+    terrace, tile = C("#d6cec0"), C("#bb6444")
+    rnd = rng_for(QANT)
+    shop_cols = [C("#2b3a4a"), C("#3b2f2a"), C("#22313a"), C("#4a3b2c")]
+    plan = QA_ANT["plan"]
+    for v in QA_ANT["vols"]:
+        P = np.asarray(v["poly"].exterior.coords)
+        east = v["name"] in ("E2",)
+        wall = trav if east else pink
+        for a, b in zip(P[:-1], P[1:]):
+            d = b - a
+            L = float(np.hypot(*d))
+            if L < 0.3:
+                continue
+            nrm = np.array([d[1], -d[0]]) / L            # outward in (s, q) (ring anticlockwise)
+            mid = (a + b) / 2
+            z_out = qant_top(*(mid + nrm * 0.4), skip=v)
+            if not np.isfinite(z_out) and not plan.buffer(0.3).contains(Point(*(mid + nrm * 0.4))):
+                z_out = -np.inf
+            if z_out >= v["z1"] - 0.05:
+                continue                                  # inside a taller neighbour
+            zb = max(v["z0"], z_out) if np.isfinite(z_out) else v["z0"]
+            A, Bp = qant_xy(*a), qant_xy(*b)
+            Fw = Frame(m, A, Bp - A)
+            front = nrm[1] > 0.8
+            back = nrm[1] < -0.8
+            on_quay = front and v["body"] and not np.isfinite(z_out)
+            if on_quay:
+                zq = QANT_QUAY
+                ztop = _qa_arcade(Fw, L, zb, zq, white, trav if east else pier, shop_cols[int(rnd.integers(4))], rnd,
+                                  stats, travertine=east)
+                z_lo = ztop
+            else:
+                z_lo = zb
+                if back:
+                    # The avenue's ground behind the block.
+                    o = Fw.xy(L / 2, 2.5)
+                    g_ = mntR.sample(np.array([o[0]]), np.array([o[1]]))[0]
+                    if np.isfinite(g_):
+                        z_lo = max(zb, float(g_) - 0.3)
+            Fw.quad((0, 0, z_lo), (L, 0, z_lo), (L, 0, v["z1"]), (0, 0, v["z1"]), wall, (0, 1, 0))
+            if v["body"]:
+                if east and front:
+                    _qa_balconies(Fw, L, z_lo, v["z1"], white, stats)
+                else:
+                    _qa_windows(Fw, L, z_lo, v["z1"] - 0.2, white, rnd, stats, floor0=8.6 if not back else 2.6,
+                                strip=stripc if front and not east and v["name"] != "E1" else None)
+                if on_quay and not east:
+                    # The white balcony over the arcade, its balustrade.
+                    Fw.box(-0.05, L + 0.05, -0.05, 0.95, 8.4, 8.68, white, bottom=True)
+                    Fw.balustrade("+t", 0.93, 0.15, L - 0.15, 8.68, white, h=0.95, step=0.32)
+                if back and np.isfinite(z_lo) and z_lo > zb + 1.0:
+                    # Doors and garage arches on the avenue.
+                    for k in range(int(L // 11.0)):
+                        a_ = (k + 0.5) * L / max(1, int(L // 11.0))
+                        Fw.window("+t", 0.0, a_, 2.8, z_lo + 0.3, z_lo + 2.6, k, 0, frame=white, arch=True,
+                                  sill=False, dark=True)
+            else:
+                # The set-back top floor: glass doors onto the terrace.
+                _qa_windows(Fw, L, z_lo, v["z1"], white, rnd, stats, floor0=v["z0"], fh=3.2, bay=2.8, doors=True)
+            # Cornice.
+            Fw.box(-0.1, L + 0.1, -0.05, 0.32, v["z1"] - 0.35, v["z1"], white)
+        # Roofs.
+        poly = qant_poly_l93(v["poly"])
+        if v["name"] == "W" and v["body"]:
+            add_roof(m, poly, v["z1"], terrace, False)
+            F = qant_frame(m)
+            s0 = max(0.0, v["poly"].bounds[0])
+            F.hip_roof(s0, min(58.0, v["poly"].bounds[2]) - 0.2, 0.3, 16.0, v["z1"], tile, overhang=0.45, pitch=28)
+        elif v["name"] == "E1":
+            add_roof(m, poly, v["z1"], C("#b8694c"), False)
+        elif v["name"] == "E2":
+            add_roof(m, poly, v["z1"], C("#9e9c96"), False)
+        else:
+            add_roof(m, poly, v["z1"], terrace, False)
+        # A white railing round the terraces in front of the top floors.
+        if v["body"] and v["name"] in ("M1", "M2", "M3"):
+            s0_, s1_ = v["poly"].bounds[0], v["poly"].bounds[2]
+            A = np.array([qant_xy(s_, -0.15) for s_ in np.arange(s0_, s1_ - 0.5, 4.0)])
+            Bp = np.array([qant_xy(min(s_ + 4.0, s1_), -0.15) for s_ in np.arange(s0_, s1_ - 0.5, 4.0)])
+            railing(m, A, Bp, np.full(len(A), v["z1"]), QANT_WHITE, h=1.0)
+    _qa_roof_kit(m, rnd, stats)
+    return QA_ANT["plan_l93"]
+
+
+def _qa_balconies(Fw, L, z_lo, z_hi, white, stats):
+    """The white block's front: glass doors behind balconies on every
+    floor, each with a wavy white railing and a red awning rail; a dark
+    louvred band over the arcade."""
+    dark = np.array(hexrgb("#2c2e31"), float)
+    red = np.array(hexrgb("#c3262c"), float)
+    Fw.quad((0, 0.02, z_lo), (L, 0.02, z_lo), (L, 0.02, 9.4), (0, 0.02, 9.4), dark, (0, 1, 0))
+    for k in range(int(L // 1.1)):
+        s_ = (k + 0.5) * L / int(L // 1.1)
+        Fw.box(s_ - 0.05, s_ + 0.05, 0.02, 0.14, z_lo + 0.1, 9.3, dark * 1.4, top=False)
+    fz = 9.5
+    k = 0
+    nb = max(1, int(round(L / 3.0)))
+    while fz + 2.6 < z_hi - 0.3:
+        for i in range(nb):
+            a0, a1 = i * L / nb + 0.25, (i + 1) * L / nb - 0.25
+            Fw.glass("+t", 0.0, a0, a1, fz + 0.15, fz + 2.55, i, k)
+        Fw.box(-0.05, L + 0.05, 0.0, 1.55, fz - 0.24, fz, white, bottom=True)
+        A = np.array([Fw.xy(0.1, 1.48)])
+        B = np.array([Fw.xy(L - 0.1, 1.48)])
+        railing(Fw.m, A, B, np.array([fz]), QANT_WHITE, h=1.05)
+        Fw.box(0.1, L - 0.1, 1.42, 1.52, fz + 1.0, fz + 1.08, white)                # the rail's top
+        for i in range(nb):
+            if (i + k) % 3 != 1:
+                a0, a1 = i * L / nb + 0.3, (i + 1) * L / nb - 0.3
+                Fw.box(a0, a1, 1.15, 1.5, fz + 2.48, fz + 2.62, red, bottom=True)
+        fz += 2.9
+        k += 1
+    stats["qant_balcony_floors"] = k
+
+
+def _qa_roof_kit(m, rnd, stats):
+    """Solar panels over the middle block's top floor, the roof garden's
+    planters and olive trees, flagpoles over the front."""
+    F = qant_frame(m)
+    panel = np.array(hexrgb("#27344d"), float)
+    rim = np.array(hexrgb("#b9bcbf"), float)
+    n_p = 0
+    for v in QA_ANT["vols"]:
+        if v["name"] == "M2" and not v["body"]:
+            p = v["poly"]
+            s0, q0, s1, q1 = p.bounds
+            for q_ in np.arange(q1 - 1.6, q0 + 1.0, -2.1):
+                for s_ in np.arange(s0 + 1.0, s1 - 1.0, 5.2):
+                    if not p.buffer(-0.6).contains(box(s_, q_ - 1.1, s_ + 4.9, q_)):
+                        continue
+                    z0 = v["z1"] + 0.25
+                    a, b, c, d = (s_, -(q_ - 1.1), z0), (s_ + 4.9, -(q_ - 1.1), z0), (s_ + 4.9, -q_, z0 + 0.35), (s_, -q_, z0 + 0.35)
+                    F.quad(a, b, c, d, panel, (0, 0.3, 1))
+                    F.box(s_ + 0.2, s_ + 4.7, -q_, -q_ + 0.06, v["z1"], z0 + 0.35, rim, top=False)
+                    n_p += 1
+        if v["name"] == "M2" and v["body"]:
+            # The lower terrace behind it (q < -16) carries panels too.
+            p = v["poly"]
+            s0, q0, s1, q1 = p.bounds
+            for q_ in np.arange(-17.5, q0 + 1.0, -2.1):
+                for s_ in np.arange(max(s0, 108.0) + 1.0, s1 - 1.0, 5.2):
+                    if not p.buffer(-0.6).contains(box(s_, q_ - 1.1, s_ + 4.9, q_)):
+                        continue
+                    if qant_top(s_ + 2.4, q_ - 0.5) > v["z1"] + 0.5:
+                        continue
+                    z0 = v["z1"] + 0.25
+                    F.quad((s_, -(q_ - 1.1), z0), (s_ + 4.9, -(q_ - 1.1), z0), (s_ + 4.9, -q_, z0 + 0.35),
+                           (s_, -q_, z0 + 0.35), panel, (0, 0.3, 1))
+                    n_p += 1
+    stats["qant_solar_panels"] = n_p
+    # The roof garden over the 25 m block: gravel, planters, small trees.
+    gravel, box_c = np.array(hexrgb("#cdbf9f"), float), np.array(hexrgb("#a7a096"), float)
+    n_t = 0
+    for v in QA_ANT["vols"]:
+        if v["name"] == "M3" and not v["body"]:
+            p = v["poly"]
+            s0, q0, s1, q1 = p.bounds
+            add_roof(m, qant_poly_l93(p.buffer(-1.2)), v["z1"] + 0.06, gravel, False)
+            for s_ in np.arange(s0 + 4.0, s1 - 3.0, 7.5):
+                for q_ in (-6.0, -12.5, -19.0):
+                    if not p.buffer(-1.5).contains(Point(s_, q_)):
+                        continue
+                    F.box(s_ - 0.8, s_ + 0.8, -q_ - 0.8, -q_ + 0.8, v["z1"], v["z1"] + 0.6, box_c)
+                    x, y = qant_xy(s_, q_)
+                    add_tree(m, x, y, v["z1"] + 0.6, rnd.uniform(2.6, 3.6), rnd.uniform(1.2, 1.7), "broad", rnd)
+                    n_t += 1
+    stats["qant_roof_trees"] = n_t
+    # Flags over the front of the west block's terrace (street photos).
+    pole = np.array(hexrgb("#e9e9e6"), float)
+    for s_, col in ((92.0, "#ce1126"), (100.0, "#1f3f8f"), (108.0, "#ce1126"), (116.0, "#2a7d4f")):
+        x, y = qant_xy(s_, -1.0)
+        _cyl(m, x, y, QANT_EAVE, QANT_EAVE + 7.0, 0.05, pole, 6)
+        Ff = Frame(m, (x, y), QANT_U)
+        Ff.quad((0.05, 0.0, QANT_EAVE + 5.6), (1.6, 0.0, QANT_EAVE + 5.6), (1.6, 0.0, QANT_EAVE + 6.8),
+                (0.05, 0.0, QANT_EAVE + 6.8), np.array(hexrgb(col), float), (0, 1, 0))
+        Ff.quad((0.05, 0.0, QANT_EAVE + 5.6), (1.6, 0.0, QANT_EAVE + 5.6), (1.6, 0.0, QANT_EAVE + 6.8),
+                (0.05, 0.0, QANT_EAVE + 6.8), np.array(hexrgb(col), float), (0, -1, 0))
+
+
+def qant_quay(gm, m, gz, stats):
+    """On the quay: road paint for the parking, the promenade's bollards,
+    the quay edge, gangways to the pontoons, the restaurants' terraces, the
+    boat yard and its crane, the fenced pitch."""
+    if QA_ANT is None:
+        return 0
+    F = qant_frame(m)
+    C = lambda h: np.array(hexrgb(h), float)
+    rnd = rng_for("quai-antoine-quay")
+    white, black = C("#ecebe6"), C("#1f2224")
+
+    def gzq(s, q):
+        x, y = qant_xy(s, q)
+        z = float(ground_z(gz, np.array([x]), np.array([y]))[0])
+        return z if np.isfinite(z) else QANT_QUAY
+
+    def flat(s0, s1, q0, q1, col, lift=0.09, step=6.0):
+        """A thin flat patch on the quay, in pieces that follow the ground."""
+        for a in np.arange(s0, s1 - 1e-6, step):
+            b = min(a + step, s1)
+            z = max(gzq((a + b) / 2, (q0 + q1) / 2), QANT_QUAY - 0.1) + lift
+            F.quad((a, -q0, z), (b, -q0, z), (b, -q1, z), (a, -q1, z), col, (0, 0, 1))
+
+    # Parking bays: white lines square to the road, two rows (west half).
+    n_bay = 0
+    for s_ in np.arange(40.0, 150.1, 2.5):
+        if QANT_ARTISTES[0] - 1 < s_ < QANT_ARTISTES[1] + 1 or 72 < s_ < 88:
+            continue
+        flat(s_ - 0.06, s_ + 0.06, 10.6, 15.6, white, lift=0.1, step=0.2)
+        flat(s_ - 0.06, s_ + 0.06, 15.9, 20.9, white, lift=0.1, step=0.2)
+        n_bay += 2
+    stats["qant_parking_bays"] = n_bay
+    # The harbour lane's yellow edge line and the promenade's kerb.
+    flat(-2.0, QANT_S1 + 30.0, 26.85, 27.0, C("#e2b53a"), lift=0.1, step=8.0)
+    # Bollards (black, round heads) between the lane and the promenade, and
+    # the quay's edge: a pale coping and mooring bitts.
+    n_b = 0
+    roots = [((a + b) / 2, (b - a) / 2 + 0.6) for a, b in QANT_PIERS]
+    for s_ in np.arange(-1.0, QANT_S1 + 32.0, 2.2):
+        if any(abs(s_ - c) < h + 0.8 for c, h in roots):
+            continue
+        if QANT_PITCH[0] - 1 < s_ < QANT_PITCH[1] + 1 and False:
+            continue
+        x, y = qant_xy(s_, 27.25)
+        z = gzq(s_, 27.25)
+        _cyl(m, x, y, z, z + 0.85, 0.08, black, 8)
+        _cyl(m, x, y, z + 0.85, z + 0.95, 0.11, black, 8)
+        n_b += 1
+    coping = C("#e4ded2")
+    for a in np.arange(-3.0, QANT_S1 + 32.0, 6.0):
+        b = min(a + 6.0, QANT_S1 + 32.0)
+        z = gzq((a + b) / 2, QANT_EDGE - 1.0)
+        F.box(a, b, -(QANT_EDGE + 0.05), -(QANT_EDGE - 0.55), z - 0.25, z + 0.14, coping)
+    for s_ in np.arange(2.0, QANT_S1 + 30.0, 5.5):
+        if any(abs(s_ - c) < h + 0.4 for c, h in roots):
+            continue
+        x, y = qant_xy(s_, QANT_EDGE - 0.35)
+        z = gzq(s_, QANT_EDGE - 1.0)
+        _cyl(m, x, y, z + 0.14, z + 0.5, 0.13, C("#2b2d2f"), 8)
+        _cyl(m, x, y, z + 0.5, z + 0.58, 0.18, C("#2b2d2f"), 8)
+    stats["qant_bollards"] = n_b
+    # Gangways down to the pontoons: a hinged ramp from the quay (2 m) to
+    # the deck (0.9 m), steel rails both sides, a gate at the top.
+    rail = C("#c9ccce")
+    n_g = 0
+    for a, b in QANT_PIERS:
+        c = (a + b) / 2
+        w = min(2.2, max(1.4, b - a - 0.2))
+        z0 = gzq(c, QANT_EDGE - 1.0) + 0.14
+        q0, q1 = QANT_EDGE - 0.1, QANT_EDGE + 4.5
+        z1 = 0.95
+        Pq = [(c - w / 2, -q0, z0), (c + w / 2, -q0, z0), (c + w / 2, -q1, z1), (c - w / 2, -q1, z1)]
+        F.quad(*Pq, C("#8e8a84"), (0, -0.25, 1))
+        F.quad((c - w / 2, -q0, z0 - 0.12), (c + w / 2, -q0, z0 - 0.12), (c + w / 2, -q1, z1 - 0.12),
+               (c - w / 2, -q1, z1 - 0.12), C("#5d5a56"), (0, 0, -1))
+        for sg in (-1, 1):
+            s_ = c + sg * w / 2
+            A = np.array([qant_xy(s_, q0)])
+            B = np.array([qant_xy(s_, q1)])
+            railing(m, A, B, np.array([z0]), "#c9ccce", h=1.0, zb=np.array([z1]))
+            F.box(s_ - 0.03, s_ + 0.03, -q1, -q0, z0 + 0.95, z0 + 1.02, rail)
+            F.box(s_ - 0.06, s_ + 0.06, -q0 + 0.06, -q0 - 0.06, z0, z0 + 1.35, rail)
+        F.box(c - w / 2, c + w / 2, -q0 - 0.03, -q0 + 0.03, z0 + 0.1, z0 + 1.05, C("#3b3f42") * 1.0, top=True)
+        n_g += 1
+    stats["qant_gangways"] = n_g
+    # Wooden planters full of flowers along the road on the building side
+    # (west half), and in front of Stars'n'Bars.
+    wood, leaf = C("#9a7650"), C("#4f7a35")
+    flowers = [C("#d8436b"), C("#f2f0e8"), C("#e8833a"), C("#c23b8e")]
+    n_pl = 0
+    for s0, s1 in ((4.0, 56.0), (120.0, 146.0)):
+        for s_ in np.arange(s0, s1, 2.4):
+            z = gzq(s_, 2.6)
+            F.box(s_, s_ + 2.0, -2.35, -2.95, z, z + 0.65, wood)
+            F.box(s_ + 0.08, s_ + 1.92, -2.42, -2.88, z + 0.65, z + 0.95, leaf)
+            for k in range(3):
+                t_ = s_ + 0.3 + k * 0.7
+                F.box(t_, t_ + 0.35, -2.5, -2.8, z + 0.95, z + 1.08, flowers[int(rnd.integers(4))])
+            n_pl += 1
+    stats["qant_planters"] = n_pl
+    _qa_artistes(F, m, gzq, rnd, stats)
+    _qa_cafe_terraces(m, gzq, rnd, stats)
+    _qa_boatyard(F, m, gzq, rnd, stats)
+    _qa_pitch(F, m, gzq, rnd, stats)
+    return n_g
+
+
+def _qa_table(m, x, y, z, ax, col_top, chairs, rnd):
+    Ft = Frame(m, (x, y), ax)
+    Ft.box(-0.4, 0.4, -0.4, 0.4, z + 0.72, z + 0.76, col_top, bottom=True)
+    Ft.box(-0.04, 0.04, -0.04, 0.04, z, z + 0.72, np.array(hexrgb("#2b2b2b"), float), top=False)
+    for k in range(chairs):
+        th = k * 2 * math.pi / chairs + rnd.uniform(-0.2, 0.2)
+        cx, cy = 0.75 * math.cos(th), 0.75 * math.sin(th)
+        Ft.box(cx - 0.21, cx + 0.21, cy - 0.21, cy + 0.21, z + 0.42, z + 0.46, np.array(hexrgb("#3a3330"), float))
+        bx, by = 0.95 * math.cos(th), 0.95 * math.sin(th)
+        Ft.box(bx - 0.2, bx + 0.2, by - 0.2, by + 0.2, z + 0.46, z + 0.85, np.array(hexrgb("#3a3330"), float) * 0.9)
+
+
+def _qa_artistes(F, m, gzq, rnd, stats):
+    """Quai des Artistes' terrace across the road: a timber deck under a
+    dark slatted pergola, glass screens, tables, olive trees in pots."""
+    s0, s1, q0, q1 = QANT_ARTISTES
+    C = lambda h: np.array(hexrgb(h), float)
+    z = gzq((s0 + s1) / 2, (q0 + q1) / 2)
+    deck, post, slat = C("#8b6b4d"), C("#3a332e"), C("#4a3d33")
+    F.box(s0, s1, -q1, -q0, z - 0.1, z + 0.18, deck)
+    zt = z + 3.2
+    for s_ in np.arange(s0 + 0.2, s1, 3.8):
+        for q_ in (q0 + 0.2, q1 - 0.2):
+            F.box(s_ - 0.09, s_ + 0.09, -q_ - 0.09, -q_ + 0.09, z + 0.18, zt, post, top=False)
+    for q_ in (q0 + 0.2, (q0 + q1) / 2, q1 - 0.2):
+        F.box(s0, s1, -q_ - 0.1, -q_ + 0.1, zt - 0.3, zt, post)
+    for s_ in np.arange(s0 + 0.2, s1, 0.45):
+        F.box(s_ - 0.05, s_ + 0.05, -q1, -q0, zt, zt + 0.16, slat)
+    # Glass screens on three sides (the road side open at the steps).
+    for (a0, a1, c, face) in ((s0, s1, -q1, "-t"), (q0, q1, s0, "-s"), (q0, q1, s1, "+s")):
+        if face[1] == "t":
+            F.glass(face, c, a0 + 0.3, a1 - 0.3, z + 0.18, z + 1.5, 0, 0)
+        else:
+            F.glass(face, c, -a1 + 0.3, -a0 - 0.3, z + 0.18, z + 1.5, 0, 0)
+    n = 0
+    for s_ in np.arange(s0 + 1.6, s1 - 1.0, 2.4):
+        for q_ in (q0 + 2.2, q0 + 5.0, q0 + 7.8):
+            x, y = qant_xy(s_, q_)
+            _qa_table(m, x, y, z + 0.18, QANT_U, C("#f2efe8"), 4, rnd)
+            n += 1
+    for s_ in (s0 + 0.8, s1 - 0.8):
+        x, y = qant_xy(s_, q0 + 0.9)
+        F.box(s_ - 0.45, s_ + 0.45, -q0 - 1.35, -q0 - 0.45, z + 0.18, z + 0.9, C("#d9d2c4"))
+        add_tree(m, x, y, z + 0.9, 2.6, 1.1, "broad", rnd)
+    stats["qant_artistes_tables"] = n
+
+
+def _qa_cafe_terraces(m, gzq, rnd, stats):
+    """Tables and parasols on the pavement before Bistrot des Pêcheurs and
+    Stars'n'Bars (OSM nodes 7778339678, 267901435), and in the arcade."""
+    C = lambda h: np.array(hexrgb(h), float)
+    F = qant_frame(m)
+    n = 0
+    for s0, s1, can in ((57.0, 68.0, "#efe8d8"), (121.0, 145.0, "#b52a2a")):
+        for s_ in np.arange(s0 + 1.2, s1, 3.0):
+            x, y = qant_xy(s_, 1.0)
+            z = gzq(s_, 1.0)
+            _qa_table(m, x, y, z, QANT_U, C("#e9e4da"), 2, rnd)
+            n += 1
+            if int((s_ - s0) / 3.0) % 2 == 0:
+                Fp = Frame(m, (x, y), QANT_U)
+                Fp.drum(0.0, 0.0, z, z + 2.5, 0.04, C("#d9d6cf"), n=5)
+                Fp.cone(0.0, 0.0, z + 2.15, 1.5, 0.42, C(can), n=8, kind=PLAIN)
+                for i in range(8):
+                    a0, a1 = i * math.pi / 4, (i + 1) * math.pi / 4
+                    Fp.tri((1.5 * math.cos(a0), 1.5 * math.sin(a0), z + 2.15),
+                           (1.5 * math.cos(a1), 1.5 * math.sin(a1), z + 2.15), (0.0, 0.0, z + 2.5),
+                           C(can) * 0.72, (0, 0, -1))
+            # And a table inside the arcade behind.
+            x, y = qant_xy(s_, -1.9)
+            _qa_table(m, x, y, gzq(s_, -1.0), QANT_U, C("#e9e4da"), 2, rnd)
+    stats["qant_cafe_tables"] = n
+
+
+def _qa_boatyard(F, m, gzq, rnd, stats):
+    """The boat yard: hulls on cradles square to the quay, and the Monaco
+    Boat Service's teal crane at the water's edge."""
+    C = lambda h: np.array(hexrgb(h), float)
+    hullc, anti, cradle = C("#f3f2ee"), C("#2c4b7a"), C("#4a4d50")
+    s0, s1 = QANT_YARD
+    n = 0
+    s_ = s0 + 1.6
+    while s_ < s1 - 1.5:
+        Lb = rnd.uniform(6.5, 10.5)
+        Wb = Lb / 3.1
+        qa, qb = 11.0, 11.0 + Lb
+        z = gzq(s_, (qa + qb) / 2)
+        zk = z + 0.9
+        # Cradle legs.
+        for q_ in (qa + 1.0, qb - 1.5):
+            F.box(s_ - Wb / 2, s_ + Wb / 2, -q_ - 0.15, -q_ + 0.15, z, zk, cradle)
+        # The hull: a keel box, flaring sides, a pointed bow (toward the water).
+        bow = qb + 1.2
+        ac = anti if rnd.random() < 0.6 else C("#8a2b25")
+        F.box(s_ - Wb * 0.25, s_ + Wb * 0.25, -qb, -qa, zk, zk + 0.5, ac)
+        F.box(s_ - Wb / 2, s_ + Wb / 2, -qb, -qa, zk + 0.5, zk + 1.6, hullc)
+        F.tri((s_ - Wb / 2, -qb, zk + 0.5), (s_ + Wb / 2, -qb, zk + 0.5), (s_, -bow, zk + 1.2), hullc * 0.95, (0, -1, 0))
+        F.tri((s_ - Wb / 2, -qb, zk + 1.6), (s_ - Wb / 2, -qb, zk + 0.5), (s_, -bow, zk + 1.2), hullc * 0.92, (-1, -0.5, 0))
+        F.tri((s_ + Wb / 2, -qb, zk + 1.6), (s_ + Wb / 2, -qb, zk + 0.5), (s_, -bow, zk + 1.2), hullc * 0.92, (1, -0.5, 0))
+        F.tri((s_ - Wb / 2, -qb, zk + 1.6), (s_ + Wb / 2, -qb, zk + 1.6), (s_, -bow, zk + 1.6), hullc * 1.02, (0, 0, 1))
+        F.box(s_ - Wb * 0.35, s_ + Wb * 0.35, -(qa + Lb * 0.55), -(qa + 0.6), zk + 1.6, zk + 2.4, hullc * 0.97)
+        F.box(s_ - Wb * 0.36, s_ + Wb * 0.36, -(qa + Lb * 0.55) - 0.02, -(qa + Lb * 0.55) + 0.05, zk + 1.8, zk + 2.25,
+              C("#2a3036"))
+        n += 1
+        s_ += Wb + rnd.uniform(1.2, 2.0)
+    stats["qant_yard_boats"] = n
+    # The crane: a teal column, a white boom out over the water, the hoist.
+    teal, boom_c, red = C("#2c8f8c"), C("#f1f0ec"), C("#c3262c")
+    sc, qc = 203.0, 27.8
+    z = gzq(sc, qc)
+    F.box(sc - 0.7, sc + 0.7, -qc - 0.7, -qc + 0.7, z, z + 0.6, C("#6f7275"))
+    F.box(sc - 0.5, sc + 0.5, -qc - 0.5, -qc + 0.5, z + 0.6, z + 10.2, teal)
+    F.box(sc - 0.55, sc + 0.55, -(qc + 9.5), -(qc - 4.0), z + 10.2, z + 11.3, boom_c)
+    F.box(sc - 0.57, sc + 0.57, -(qc + 9.0), -(qc + 2.0), z + 10.45, z + 10.95, red)       # the company's red band
+    F.box(sc - 0.6, sc + 0.6, -(qc - 2.8), -(qc - 4.0), z + 9.2, z + 10.2, C("#6f7275"))  # counterweight
+    for q_ in (qc + 7.5,):
+        F.box(sc - 0.03, sc + 0.03, -q_ - 0.03, -q_ + 0.03, z + 5.6, z + 10.2, C("#2b2b2b"))
+        F.box(sc - 0.3, sc + 0.3, -q_ - 0.25, -q_ + 0.25, z + 5.0, z + 5.6, red)
+        F.box(sc - 1.4, sc + 1.4, -q_ - 0.06, -q_ + 0.06, z + 4.7, z + 4.85, C("#2b2b2b"))
+    stats["qant_crane"] = 1
+
+
+def _qa_pitch(F, m, gzq, rnd, stats):
+    """The quay's fenced pitch (OSM 833339783): artificial grass with white
+    football lines, small goals with basketball boards over them at both
+    ends, a low black fence and tall white poles with ball nets."""
+    s0, s1, q0, q1 = QANT_PITCH
+    C = lambda h: np.array(hexrgb(h), float)
+    z = max(gzq((s0 + s1) / 2, (q0 + q1) / 2), QANT_QUAY - 0.1)
+    turf, line, frame = C("#3f7f3e"), C("#f2f2ee"), C("#e8e8e4")
+    F.box(s0, s1, -q1, -q0, z - 0.05, z + 0.12, turf * 0.85, top=False)
+    # The turf in stripes (mown look) and its lines.
+    nst = 8
+    for k in range(nst):
+        a, b = s0 + k * (s1 - s0) / nst, s0 + (k + 1) * (s1 - s0) / nst
+        F.quad((a, -q0, z + 0.12), (b, -q0, z + 0.12), (b, -q1, z + 0.12), (a, -q1, z + 0.12),
+               turf * (1.0 if k % 2 else 0.9), (0, 0, 1))
+    zl = z + 0.135
+    w = 0.1
+    i0, i1, j0, j1 = s0 + 0.8, s1 - 0.8, q0 + 0.8, q1 - 0.8
+    sm, qm = (s0 + s1) / 2, (q0 + q1) / 2
+
+    def ln(a0, b0, a1, b1):
+        if abs(a1 - a0) > abs(b1 - b0):
+            F.quad((a0, -(b0 - w / 2), zl), (a1, -(b1 - w / 2), zl), (a1, -(b1 + w / 2), zl), (a0, -(b0 + w / 2), zl),
+                   line, (0, 0, 1))
+        else:
+            F.quad((a0 - w / 2, -b0, zl), (a1 - w / 2, -b1, zl), (a1 + w / 2, -b1, zl), (a0 + w / 2, -b0, zl),
+                   line, (0, 0, 1))
+    ln(i0, j0, i1, j0); ln(i0, j1, i1, j1); ln(i0, j0, i0, j1); ln(i1, j0, i1, j1); ln(sm, j0, sm, j1)
+    th = np.linspace(0, 2 * math.pi, 25)
+    for a, b in zip(th[:-1], th[1:]):
+        ln(sm + 2.0 * math.cos(a), qm + 2.0 * math.sin(a), sm + 2.0 * math.cos(b), qm + 2.0 * math.sin(b))
+    for e, sg in ((i0, 1), (i1, -1)):
+        ln(e, qm - 3.0, e + sg * 4.0, qm - 3.0); ln(e, qm + 3.0, e + sg * 4.0, qm + 3.0)
+        ln(e + sg * 4.0, qm - 3.0, e + sg * 4.0, qm + 3.0)
+        # A small goal, and a basketball board and ring on a post over it.
+        gw, gh = 3.0, 2.0
+        F.box(e - sg * 0.08, e, -(qm + gw / 2) - 0.06, -(qm + gw / 2) + 0.06, zl, zl + gh, frame)
+        F.box(e - sg * 0.08, e, -(qm - gw / 2) - 0.06, -(qm - gw / 2) + 0.06, zl, zl + gh, frame)
+        F.box(e - sg * 0.08, e, -(qm + gw / 2), -(qm - gw / 2), zl + gh - 0.08, zl + gh, frame)
+        pe = e - sg * 0.7
+        F.box(pe - 0.1, pe + 0.1, -qm - 0.1, -qm + 0.1, zl, zl + 3.6, C("#2d3236"))
+        F.box(pe + sg * 0.1, pe + sg * 0.16, -qm - 0.9, -qm + 0.9, zl + 2.9, zl + 3.95, frame)
+        _cyl(m, *qant_xy(pe + sg * 0.45, qm), zl + 3.05, zl + 3.09, 0.23, C("#e2662e"), 10)
+    # Low fence all round, tall poles with ball nets (street photos 2019).
+    corners = [(s0, q0), (s1, q0), (s1, q1), (s0, q1), (s0, q0)]
+    A, B = [], []
+    for (a0, b0), (a1, b1) in zip(corners[:-1], corners[1:]):
+        L = math.hypot(a1 - a0, b1 - b0)
+        k = max(1, int(round(L / 4.0)))
+        for i in range(k):
+            A.append(qant_xy(a0 + (a1 - a0) * i / k, b0 + (b1 - b0) * i / k))
+            B.append(qant_xy(a0 + (a1 - a0) * (i + 1) / k, b0 + (b1 - b0) * (i + 1) / k))
+    A, B = np.array(A), np.array(B)
+    railing(m, A, B, np.full(len(A), z), "#1d2422", h=1.8)
+    railing(m, A, B, np.full(len(A), z + 1.8), "#dcdcd8", h=6.2)
+    pole = C("#eeeeea")
+    for p in A:
+        _cyl(m, p[0], p[1], z, z + 8.1, 0.07, pole, 6)
+    stats["qant_pitch"] = {"turf_m2": round((s1 - s0) * (q1 - q0)), "net_poles": int(len(A))}
+
+
 # ---------------------------------------------------- Yacht Club de Monaco ----
 # Foster + Partners' clubhouse on Quai Louis II (2014), built like a yacht:
 # white decks stacked round a dark glass body, a round stern (the "bow"
@@ -14808,7 +15644,13 @@ def quay_walls(m, sea, mnt, stats):
             z = qR.sample(v[:, 0], v[:, 1])
             z = np.where(np.isfinite(z), z, 1.5) + 0.06
             P = enu_fast(v[:, 0], v[:, 1], z)
-            m.tri(P[tri[:, 0]], P[tri[:, 1]], P[tri[:, 2]], stone, PLAIN)
+            cols = np.tile(np.asarray(stone, float), (len(tri), 1))
+            if QA_ANT is not None:
+                # Quai Antoine 1er's promenade on the edge: red-brown brick.
+                cx_, cy_ = v[tri].mean(1).T
+                s_, q_ = qant_sq(cx_, cy_)
+                cols[(s_ > -8.0) & (s_ < 332.0) & (q_ > 25.0) & (q_ < 33.0)] = hexrgb("#9a6250")
+            m.tri(P[tri[:, 0]], P[tri[:, 1]], P[tri[:, 2]], cols, PLAIN)
             # The wall: every ring edge with water just outside it.
             ring = np.asarray(pg.exterior.coords)[:, :2]
             a, b = ring[:-1], ring[1:]
@@ -15311,6 +16153,8 @@ def street_lamps(m, ways, gz, bmask, sea):
                 continue
             if QA is not None and QA["drop"] is not None and QA["drop"].distance(shapely.Point(x, y)) < 2.0:
                 continue                                    # (not half inside the Quai Albert wall)
+            if QA_ANT is not None and qant_busy(x, y):
+                continue                                    # (Quai Antoine's pitch, terrace, boat yard)
             if not off_track(x, y, -0.5):
                 continue
             if any(abs(px - x) < 12 and abs(py - y) < 12 for px, py in placed[-60:]):
@@ -20941,6 +21785,10 @@ def main():
         tmask = np.asarray(timg) > 0
         mnt_f = np.where(tmask & np.isfinite(mnt_f), np.maximum(mnt_f, TUNNEL["top"]), mnt_f)
     feats = json.load(open(RAW / "bdtopo.json"))["features"]
+    global QA_ANT
+    QA_ANT = qant_setup(ways, feats)
+    if QA_ANT is not None:
+        print("Quai Antoine 1er:", len(QA_ANT["vols"]), "volumes,", round(QA_ANT["plan"].area), "m2")
     stats = {"buildings": 0, "dropped": 0, "rooftop": 0, "roof_plants": 0, "levels": 0, "towers": 0, "trees": 0, "yachts": 0,
              "real_floors": 0, "styles": [0] * 9}
 
@@ -21032,8 +21880,8 @@ def main():
     canopy = ((chm > 2.5) & ~bgrow).astype(np.float32)
     canopy = ndimage.zoom(canopy, 0.5, order=1)
     print("Fontvieille podiums…", podium_setup(ways, mnt_f))
-    gm, gz = ground_mesh(kj_ground(mcb_ground(jg_ground(larvotto_ground(peche_ground(yc_ground(solarium_ground(wq_ground(
-        heliport_ground(podium_ground(milano_mnt(mnt_ground))))))))))), sea)
+    gm, gz = ground_mesh(kj_ground(mcb_ground(jg_ground(larvotto_ground(peche_ground(qant_ground(yc_ground(solarium_ground(wq_ground(
+        heliport_ground(podium_ground(milano_mnt(mnt_ground)))))))))))), sea)
     print("podium walls…", podium_walls(gm, bm, stats), "m")
     print("heliport…", heliport(gm, bm, ortho_hi, stats), "triangles of apron and paint")
     print("west quays…", wq_build(gm, bm, sea, stats), "m of quay wall")
@@ -21074,6 +21922,8 @@ def main():
           stats.get("peche_walk_m2"), "m2 of walk")
     peche_entrance(bm, mnt_f, stats)
     print("Pêcheurs car park front…", stats.get("peche_entrance"))
+    print("Quai Antoine 1er quay…", qant_quay(gm, bm, gz, stats), "gangways,", stats.get("qant_yard_boats"), "boats in the yard,",
+          stats.get("qant_pitch"))
     print("north-east tip scrub…", ne_scrub(tm, mns, mnt_f, ortho_hi, bmask, ways, stats), "bushes")
     print("Digue…", digue(bm, tm, Raster(mnt_f), stats), "trees,", stats.get("digue_m"), "m of breakwater")
     print("La Condamine…", condamine(gm, bm, tm, ways, pts, mns, mnt_f, ortho, gz, fps, stats), "orange trees")
