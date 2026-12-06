@@ -8201,37 +8201,72 @@ def passerelle_rocher(m, mntR, stats):
         # Glass panel joints, every 1.5 m.
         for sj in np.arange(s0 + 1.5, s1 - 0.5, 1.5):
             F.box(sj - 0.02, sj + 0.02, tg - 0.03, tg + 0.03, zt + 0.1, zt + 1.08, steel * 0.9, top=False)
-    # The lift tower, on the quay among the pines.
+    # The lift tower, on the quay among the pines (Mapillary 2025-08-11
+    # 1871842403395629, close up): a cream concrete core that the deck
+    # runs into, with tall cream blades rising past it, and on its quay
+    # side the lift shaft, a tall rounded drum of glass panels on a steel
+    # frame (round end toward the harbour), standing well above the deck.
     ts0, ts1 = PR_TS - PR_TW / 2, PR_TS + PR_TW / 2
     tt0, tt1 = -PR_TW / 2, PR_TW / 2
     g = float(np.nanmin(mntR.sample(*np.array([F.xy(a, b) for a in (ts0, ts1) for b in (tt0, tt1)]).T)))
     g = g if np.isfinite(g) else 4.4
-    ztop = PR_Z + 2.7                   # the lift's machine head over the deck
-    pier = 0.45
-    # Corner piers and the concrete bands: plinth, deck level, head.
-    for a in (ts0, ts1 - pier):
-        for b in (tt0, tt1 - pier):
-            F.box(a, a + pier, b, b + pier, g - 0.3, ztop, cream)
-    F.box(ts0, ts1, tt0, tt1, g - 0.3, g + 0.35, cream * 0.96, top=False)
-    F.box(ts0, ts1, tt0, tt1, zb, zt + 0.1, cream, top=False)
-    F.box(ts0 - 0.15, ts1 + 0.15, tt0 - 0.15, tt1 + 0.15, ztop - 0.5, ztop, cream * 1.02, bottom=True)
-    # A low glazed machine-room lantern on the roof.
-    F.box(ts0 + 1.0, ts1 - 1.0, tt0 + 1.0, tt1 - 1.0, ztop, ztop + 0.6, cream * 0.95)
-    # The glass shaft walls between the piers (the deck's side: a door
-    # opening above the deck, cream wall under it).
-    k = 0
-    for face, c, a0, a1 in (("-t", tt0, ts0 + pier, ts1 - pier), ("+t", tt1, ts0 + pier, ts1 - pier),
-                            ("+s", ts1, tt0 + pier, tt1 - pier)):
-        for za, zz in ((g + 0.35, zb), (zt + 0.1, ztop - 0.5)):
-            F.glass(face, c, a0, a1, za, zz, k, 0, col="#5f8f93")
-            k += 1
-    F.face_quad("-s", ts0, tt0 + pier, tt1 - pier, g + 0.35, zb, cream * 0.93)
-    F.face_quad("-s", ts0, -hw + 0.05, hw - 0.05, zt + 0.1, zt + 2.25, np.array(hexrgb("#3a3f42")), out=0.02)
-    F.face_quad("-s", ts0, tt0 + pier, -hw + 0.05, zt + 0.1, ztop - 0.5, cream)
-    F.face_quad("-s", ts0, hw - 0.05, tt1 - pier, zt + 0.1, ztop - 0.5, cream)
-    F.face_quad("-s", ts0, -hw + 0.05, hw - 0.05, zt + 2.25, ztop - 0.5, cream)
-    # Lift doors at the quay (the quay side, away from the road).
-    F.face_quad("+s", ts1, -0.6, 0.6, g + 0.35, g + 2.4, np.array(hexrgb("#8d9497")), out=0.04)
+    sc = ts0 + 2.6                      # the core's quay face, where the drum starts
+    zcore, zblade, zglass = PR_Z + 5.0, PR_Z + 8.0, PR_Z + 6.8
+    ztop = zblade
+    dark = np.array(hexrgb("#3a3f42"))
+    # The core: plinth, walls, a deck-level band, its flat top.
+    F.box(ts0, sc, tt0, tt1, g - 0.3, zcore, cream)
+    F.box(ts0 - 0.08, sc + 0.08, tt0 - 0.08, tt1 + 0.08, g - 0.3, g + 0.3, cream * 0.95, top=False)
+    F.box(ts0 - 0.06, sc + 0.06, tt0 - 0.06, tt1 + 0.06, zcore - 0.35, zcore, cream * 1.02, top=True)
+    # The opening where the deck comes in.
+    F.face_quad("-s", ts0, -hw + 0.15, hw - 0.15, zt + 0.1, zt + 2.3, dark, out=0.02)
+    # Road side (SE): a door and a window at street level, a slot above.
+    F.face_quad("+t", tt1, ts0 + 0.4, ts0 + 1.4, g + 0.3, g + 2.4, np.array(hexrgb("#8d9497")), out=0.03)
+    F.glass("+t", tt1, ts0 + 0.4, ts0 + 2.0, g + 3.0, g + 4.6, 0, 0, col="#5f8f93")
+    F.glass("+t", tt1, ts0 + 0.5, ts0 + 1.9, zt + 0.6, zt + 2.4, 1, 0, col="#5f8f93")
+    # Tall cream blades at the core's quay corners, past its top.
+    for b0, b1 in ((tt0, tt0 + 0.45), (tt1 - 0.45, tt1)):
+        F.box(sc - 0.9, sc + 0.05, b0, b1, g - 0.3, zblade, cream * 1.01)
+    # The glass drum: a straight neck off the core, then a half round.
+    R, neck = 1.65, 0.45
+    ang = np.linspace(-math.pi / 2, math.pi / 2, 9)
+    ring = [(sc, -R), (sc + neck, -R)] + [(sc + neck + R * math.cos(a_), R * math.sin(a_)) for a_ in ang[1:-1]] + \
+           [(sc + neck, R), (sc, R)]
+    zs = np.linspace(g + 0.25, zglass, 6)
+    up_ = np.array([0.0, 0.0, 1.0])
+    steel_dk = np.array(hexrgb("#596166"))
+    for i in range(len(ring) - 1):
+        (sa, ta), (sb, tb) = ring[i], ring[i + 1]
+        mid_s, mid_t = (sa + sb) / 2, (ta + tb) / 2
+        # Outward normal of this facet in plan.
+        ds, dt = sb - sa, tb - ta
+        ns, nt = dt, -ds
+        if ns * (mid_s - (sc + neck)) + nt * mid_t < 0:
+            ns, nt = -ns, -nt
+        for j in range(len(zs) - 1):
+            P = [F.E(sa, ta, zs[j]), F.E(sb, tb, zs[j]), F.E(sb, tb, zs[j + 1]), F.E(sa, ta, zs[j + 1])]
+            uvs = [np.array([[i + 0.04, j + 0.04]]), np.array([[i + 0.96, j + 0.04]]),
+                   np.array([[i + 0.96, j + 0.96]]), np.array([[i + 0.04, j + 0.96]])]
+            _quad_uv(m, *P, np.array(hexrgb("#4f9aa3")),
+                     F.want(mid_s, mid_t, (zs[j] + zs[j + 1]) / 2, ns, nt, 0), uvs, kind=WALL_GLASS, style=S_GLASS)
+        # A steel mullion on each facet joint (the round end).
+        if 0 < i < len(ring) - 1:
+            x_, y_ = F.xy(sa, ta)
+            _cyl(m, x_, y_, g + 0.2, zglass, 0.06, steel_dk, 6)
+    # Steel rings at each panel joint, a cap and a roof on the drum.
+    for zr in zs[1:-1]:
+        for i in range(len(ring) - 1):
+            (sa, ta), (sb, tb) = ring[i], ring[i + 1]
+            mid_s, mid_t = (sa + sb) / 2, (ta + tb) / 2
+            dd = math.hypot(mid_s - (sc + neck), mid_t) + 1e-6
+            F.quad((sa, ta, zr - 0.05), (sb, tb, zr - 0.05), (sb, tb, zr + 0.05), (sa, ta, zr + 0.05), steel_dk,
+                   ((mid_s - (sc + neck)) / dd, mid_t / dd, 0))
+    cap = Polygon([F.xy(s_, t_) for s_, t_ in ring]).buffer(0.12, join_style=2)
+    if isinstance(cap, Polygon):
+        cap = orient(cap, 1.0)
+        add_walls(m, cap, zglass, zglass + 0.45, zglass, 10, cream, PLAIN)
+        add_roof(m, cap, zglass + 0.45, cream * 0.97, False)
+    ts1 = sc + neck + R
     # The low planter round its foot, where the pines grow.
     po, pw, ph = 1.3, 0.35, 0.55
     for a0, a1, b0, b1 in ((ts0 - po, ts1 + po, tt0 - po, tt0 - po + pw), (ts0 - po, ts1 + po, tt1 + po - pw, tt1 + po),
