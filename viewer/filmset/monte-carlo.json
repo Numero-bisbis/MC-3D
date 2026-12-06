@@ -857,7 +857,7 @@
    ]
   ]
  ],
- "triangles": 6004884,
+ "triangles": 6111976,
  "tunnel": true,
  "drive": {
   "file": "monte-carlo-drive.png",
@@ -883,38 +883,43 @@
    ]
   ]
  },
- "buildings": 1009,
+ "buildings": 1006,
  "dropped": 7,
  "rooftop": 107,
  "roof_plants": 107,
- "levels": 1012,
+ "levels": 1009,
  "towers": 8,
  "trees": 7108,
  "yachts": 954,
  "real_floors": 274,
  "styles": [
   332,
-  82,
+  81,
   7,
-  173,
+  172,
   183,
-  159,
+  158,
   1,
-  47,
-  23
+  48,
+  22
  ],
  "buildings_in_france": 4355,
  "balconies": 1056,
- "shop_buildings": 198,
+ "shop_buildings": 197,
  "casino_halls": 6,
  "verandas": 3,
+ "qant_windows": 895,
+ "qant_arches": 57,
+ "qant_balcony_floors": 7,
+ "qant_solar_panels": 137,
+ "qant_roof_trees": 30,
+ "landmarks": 17,
  "rascasse": {
   "arches": 15,
   "bays": 39,
   "ground": 1.8,
   "eave": 8.2
  },
- "landmarks": 16,
  "heracles_wings": {
   "south": {
    "base": 3.59,
@@ -972,6 +977,7 @@
  "mcb_rotunda": 7.22,
  "mcb_windows": 1053,
  "hdp": 1,
+ "qant_port_roof_pitch": 1,
  "conseil_national": {
   "storeys_glazed": 832,
   "base": 46.0
@@ -1012,7 +1018,7 @@
  },
  "photo_facade_colours": 56,
  "photo_facade_types": 38,
- "photo_roofs": 963,
+ "photo_roofs": 961,
  "photo_lean": [
   3.3306690738754696e-16,
   -0.029999999999999694
@@ -1053,23 +1059,23 @@
  "heliport_m2": 4036,
  "west_quay_wall_m": 3419,
  "tunnel_portals": 48,
- "road_m": 119289,
- "kerb_m": 99309,
- "lamps": 2717,
+ "road_m": 119425,
+ "kerb_m": 99815,
+ "lamps": 2726,
  "spectators": 5470,
- "sidewalk_m2": 56788,
- "kerb_stone_m": 12933,
- "kerb_red_white_m": 821,
+ "sidewalk_m2": 56769,
+ "kerb_stone_m": 13002,
+ "kerb_red_white_m": 820,
  "hairpin_wall_m": 87,
  "allee_shops": 10,
  "casino_apron_m2": 1902,
  "cafe_parasols": 16,
  "balustrade_m": 495,
- "side_street_steps_m": 297,
- "street_railing_m": 345,
+ "side_street_steps_m": 296,
+ "street_railing_m": 340,
  "garden_wall_m": 510,
- "street_wall_up_m": 951,
- "street_wall_down_m": 440,
+ "street_wall_up_m": 937,
+ "street_wall_down_m": 444,
  "carpark_doors": 1,
  "grid_slots": 20,
  "ostende_parapet_m": 421,
@@ -1128,6 +1134,18 @@
   "yard": 12.5,
   "arches": 6,
   "ramps": 2
+ },
+ "qant_parking_bays": 76,
+ "qant_bollards": 129,
+ "qant_gangways": 9,
+ "qant_planters": 33,
+ "qant_artistes_tables": 21,
+ "qant_cafe_tables": 12,
+ "qant_yard_boats": 9,
+ "qant_crane": 1,
+ "qant_pitch": {
+  "turf_m2": 429,
+  "net_poles": 26
  },
  "ne_tip_bushes": 229,
  "solarium_tiers": 6,
@@ -1202,8 +1220,8 @@
   "harbour": 67244,
   "photo roofs": 0
  },
- "roof_kit": 3162,
- "roof_texels_per_m": 3.84,
+ "roof_kit": 3209,
+ "roof_texels_per_m": 3.86,
  "sources": [
   "IGN LiDAR HD MNT/MNS (Etalab 2.0)",
   "IGN BD TOPO (Etalab 2.0)",

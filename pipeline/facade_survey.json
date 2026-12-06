@@ -262,6 +262,20 @@
    "colour": "#eef0ef",
    "levels": 2,
    "balconies": "none"
+  },
+  "BATIMENT0000002009026511": {
+   "style": "modern",
+   "seen": "port building at the east end of Quai Antoine 1er (Mapillary 2021 924206238506216, 599929358038228): dark brown timber cladding, a glazed upper band, artificial-grass pitch on its roof (20 cm photo)",
+   "colour": "#5d4838",
+   "levels": 2,
+   "balconies": "none"
+  },
+  "BATIMENT0000002009026514": {
+   "style": "modern",
+   "seen": "low white service block beside the port building, east end of Quai Antoine 1er (20 cm photo)",
+   "colour": "#e8e5de",
+   "levels": 2,
+   "balconies": "none"
   }
  }
 }
