@@ -857,7 +857,7 @@
    ]
   ]
  ],
- "triangles": 6194851,
+ "triangles": 6205254,
  "tunnel": true,
  "drive": {
   "file": "monte-carlo-drive.png",
@@ -883,29 +883,29 @@
    ]
   ]
  },
- "buildings": 1004,
+ "buildings": 1002,
  "dropped": 7,
  "rooftop": 107,
  "roof_plants": 107,
- "levels": 1007,
+ "levels": 1005,
  "towers": 8,
  "trees": 7107,
  "yachts": 954,
- "real_floors": 274,
+ "real_floors": 273,
  "styles": [
   330,
   81,
   7,
   172,
   182,
-  159,
+  157,
   1,
   48,
   22
  ],
  "buildings_in_france": 4355,
- "balconies": 1056,
- "shop_buildings": 197,
+ "balconies": 1021,
+ "shop_buildings": 196,
  "casino_halls": 6,
  "verandas": 3,
  "qant_windows": 895,
@@ -913,7 +913,7 @@
  "qant_balcony_floors": 7,
  "qant_solar_panels": 137,
  "qant_roof_trees": 30,
- "landmarks": 18,
+ "landmarks": 19,
  "rascasse": {
   "arches": 15,
   "bays": 39,
@@ -931,6 +931,15 @@
    "top": 22.71,
    "loggias": 40
   }
+ },
+ "shangri_portholes": 20,
+ "shangri_la": {
+  "podium_base": 3.6,
+  "storeys": 12,
+  "storey_h": 3.036,
+  "awnings": 150,
+  "shop_panes": 32,
+  "beds": 18
  },
  "heracles_awnings": 138,
  "heracles": {
@@ -1029,9 +1038,9 @@
   ],
   "s1": 64.0
  },
- "photo_facade_colours": 56,
- "photo_facade_types": 39,
- "photo_roofs": 959,
+ "photo_facade_colours": 55,
+ "photo_facade_types": 37,
+ "photo_roofs": 957,
  "photo_lean": [
   3.3306690738754696e-16,
   -0.029999999999999694
@@ -1251,8 +1260,8 @@
   "harbour": 67244,
   "photo roofs": 0
  },
- "roof_kit": 3232,
- "roof_texels_per_m": 3.87,
+ "roof_kit": 3266,
+ "roof_texels_per_m": 3.88,
  "sources": [
   "IGN LiDAR HD MNT/MNS (Etalab 2.0)",
   "IGN BD TOPO (Etalab 2.0)",
