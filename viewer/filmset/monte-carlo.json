@@ -857,7 +857,7 @@
    ]
   ]
  ],
- "triangles": 6111424,
+ "triangles": 6111704,
  "tunnel": true,
  "drive": {
   "file": "monte-carlo-drive.png",
@@ -1051,7 +1051,7 @@
   "deck_m": 27.8,
   "deck_z": 10.95,
   "tower_ground": 4.1,
-  "tower_top": 13.65
+  "tower_top": 18.95
  },
  "diving_towers": 1,
  "metropole": {
