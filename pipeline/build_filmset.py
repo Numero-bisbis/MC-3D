@@ -5447,6 +5447,8 @@ def quai_pine_row(osm, upper, blds):
         q = c + nrm * side * QA_PINE_OFFSET
         if not upper(*q) or (blds_ is not None and blds_.buffer(1.5).contains(Point(*q))):
             continue
+        if passerelle_rocher_zone().distance(Point(*q)) < 2.5:
+            continue            # the Passerelle Rocher's lift tower stands in the row here
         out.append((float(q[0]), float(q[1]), t))
     return out
 
@@ -8204,6 +8206,13 @@ PR_W = 3.2                              # deck width
 PR_TS, PR_TW = 28.4, 4.4                # tower centre along the deck, its side
 
 
+def passerelle_rocher_zone():
+    """The footbridge's deck and lift tower in plan."""
+    F = Frame(None, PR_A, (PR_B[0] - PR_A[0], PR_B[1] - PR_A[1]))
+    return unary_union([F.poly(-1.6, PR_TS, -PR_W / 2, PR_W / 2),
+                        F.poly(PR_TS - PR_TW / 2, PR_TS + PR_TW / 2 + 0.3, -PR_TW / 2, PR_TW / 2)])
+
+
 def passerelle_rocher(m, mntR, stats):
     """The Passerelle Rocher: level deck, glass rails, lift tower."""
     F = Frame(m, PR_A, (PR_B[0] - PR_A[0], PR_B[1] - PR_A[1]))
@@ -8523,6 +8532,7 @@ def no_tree_zones(ways):
     if QA is not None:
         out.append(QA["poly"].buffer(3.0))         # quai_albert() plants its own pines
     out.append(digue_zone())                       # digue() plants the abutment's walk
+    out.append(passerelle_rocher_zone().buffer(2.5))   # no trunk through the footbridge or its lift
     if JG is not None:
         out.append(JG["zone"].buffer(0.5))          # jardin_japonais() plants its own
     if LV is not None:
