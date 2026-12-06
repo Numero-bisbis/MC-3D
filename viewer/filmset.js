@@ -923,6 +923,18 @@
           material.diffuse = mix(base, vec3(0.04, 0.06, 0.08), band * 0.9);
           material.roughness = kind > 6.5 ? 0.35 : 0.9;
           material.specular = vec3(kind > 6.5 ? 0.06 : 0.02);
+          // Boats (build_yacht): style 1 tinted glass, glossy, catching
+          // the sky; style 2 metallic paint (silver and grey hulls).
+          float bst = a255 - kind * 16.0;
+          if (kind > 6.5 && bst > 0.5 && bst < 1.5) {
+            float fres = pow(1.0 - abs(dot(normalize(fsInput.attributes.normalEC), normalize(-fsInput.attributes.positionEC))), 3.0);
+            material.diffuse = mix(base, vec3(0.42, 0.52, 0.62), 0.12 + 0.45 * fres);
+            material.roughness = 0.08;
+            material.specular = vec3(0.35);
+          } else if (kind > 6.5 && bst > 1.5 && bst < 2.5) {
+            material.roughness = 0.22;
+            material.specular = vec3(0.18);
+          }
         } else if (kind < 8.5 && a255 - kind * 16.0 > 0.5 && a255 - kind * 16.0 < 2.5) {
           // The Japanese Garden's water (build_filmset.py jardin_japonais).
           // Style 1, the koi pond: still, dark green water with slow

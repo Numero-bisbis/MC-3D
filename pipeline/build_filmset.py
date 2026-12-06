@@ -8789,12 +8789,415 @@ def mareterra_berths(ways, sea, on_pier):
             s += beam + 0.9
 
 
+# Yacht classes, picked by length (and a little chance): what the berths of
+# Port Hercule and Fontvieille really hold. Shares are rough, from aerial
+# and quayside photos: the big berths along Quai Rainier III and Quai des
+# États-Unis are nearly all motor superyachts, a few explorers (plumb bow,
+# workboat look) and big sailing yachts among them; the pontoons are
+# sports cruisers, flybridge yachts and, in Fontvieille most of all,
+# sailing boats.
+YACHT_HULLS = {
+    # colour, share, metallic paint
+    "small": [("#f6f5f1", 64, 0), ("#eceae4", 16, 0), ("#24344c", 7, 0), ("#8e959c", 6, 1), ("#1b1e22", 3, 0),
+              ("#e4dccb", 4, 0)],
+    "big": [("#f6f5f1", 46, 0), ("#eeece6", 10, 0), ("#1f2d45", 12, 0), ("#9aa1a8", 12, 1), ("#5d646b", 8, 1),
+            ("#16191d", 6, 0), ("#d9cfbb", 6, 1)],
+    "sail": [("#f6f5f1", 60, 0), ("#1f2d45", 18, 0), ("#eceae4", 10, 0), ("#26463a", 4, 0), ("#8b1f24", 3, 0),
+             ("#9aa1a8", 5, 1)],
+}
+GLASS = 1                  # HULL style: dark, glossy tinted glass
+METALLIC = 2               # HULL style: metallic paint (grey and silver hulls)
+
+
+def yacht_class(L, rnd, sail_odds):
+    r = rnd.random()
+    if L < 8.5:
+        return "rib" if r < 0.3 else "day"
+    if L < 18:
+        if L >= 9 and r < sail_odds:
+            return "sail"
+        r = rnd.random()
+        return "sport" if L < 12 or r < 0.45 else "flybridge"
+    if L < 24:
+        return "bigsail" if r < 0.07 else "flybridge" if r < 0.7 else "motor"
+    if L < 35:
+        return "bigsail" if r < 0.06 else "explorer" if (r < 0.14 and L >= 30) else \
+            "flybridge" if (r < 0.28 and L < 30) else "motor"
+    if L < 50:
+        return "bigsail" if r < 0.05 else "explorer" if r < 0.16 else "super" if r < 0.3 else "motor"
+    return "bigsail" if (r < 0.04 and L < 70) else "explorer" if r < 0.13 else "super"
+
+
+def _pick(rnd, table):
+    w = np.array([t[1] for t in table], float)
+    t = table[int(rnd.choice(len(table), p=w / w.sum()))]
+    return np.array(hexrgb(t[0]), float), (METALLIC if t[2] else None)
+
+
+def _stay(m, p0, p1, r, col, style=None):
+    """A thin round-ish bar (a three-sided prism) from p0 to p1, each
+    (x, y, z) in Lambert-93 + height: masts' stays, posts, rails."""
+    p0, p1 = np.asarray(p0, float), np.asarray(p1, float)
+    d = p1 - p0
+    d /= np.linalg.norm(d) + 1e-9
+    a = np.cross(d, [0, 0, 1.0]) if abs(d[2]) < 0.95 else np.cross(d, [1.0, 0, 0])
+    a /= np.linalg.norm(a) + 1e-9
+    b = np.cross(d, a)
+    ang = np.array([0, 2.094, 4.189])
+    off = (np.cos(ang)[:, None] * a + np.sin(ang)[:, None] * b) * r
+    A, B = p0 + off, p1 + off
+    PA = enu_fast(A[:, 0], A[:, 1], A[:, 2])
+    PB = enu_fast(B[:, 0], B[:, 1], B[:, 2])
+    i, j = np.array([0, 1, 2]), np.array([1, 2, 0])
+    m.tri(np.vstack([PA[i], PA[i]]), np.vstack([PA[j], PB[j]]), np.vstack([PB[j], PB[i]]),
+          col, HULL, style=style)
+
+
+def build_yacht(m, stern, ax, L, W, rnd, stats, sail_odds=0.1):
+    """One moored boat, stern at `stern` (Lambert-93), bow along `ax`,
+    length L and beam W in metres. A real-looking hull: lofted through a
+    waterline, a chine and the deck edge (flared and raked at the bow,
+    plumb on explorers), the sheer rising forward, a dark boot top, a
+    coloured cove stripe on some, a swim platform, hull windows on the
+    big ones; on it the superstructure of its class (yacht_class): decks of
+    tinted glass between white fascias under overhanging roofs, flybridges
+    with hardtops, radar masts and domes, sailing boats with stays."""
+    ax = np.asarray(ax, float)
+    side = np.array([-ax[1], ax[0]])
+    cls = yacht_class(L, rnd, sail_odds)
+    if cls in ("sail", "bigsail"):
+        W = min(W, L / 3.4)
+    big = L >= 24 and cls not in ("sail", "bigsail")
+    hull_col, hull_style = _pick(rnd, YACHT_HULLS["sail" if "sail" in cls else "big" if big else "small"])
+    dark_hull = hull_col.mean() < 140
+    white = np.array(hexrgb("#f6f5f1"), float)
+    deck_col = np.array(hexrgb("#e6e2d8"), float)
+    teak = np.array(hexrgb(rnd.choice(["#9c7a58", "#a7845f", "#8e6f50"])), float)
+    glass = np.array(hexrgb(rnd.choice(["#1a2430", "#18222c", "#202a33", "#2a2f36"])), float)
+    steel = np.array(hexrgb("#c9ccd0"), float)
+    # A grey-on-grey superyacht: superstructure in the hull's silver.
+    sup_col = white
+    if cls in ("super", "motor") and hull_style == METALLIC and rnd.random() < 0.35:
+        sup_col = hull_col * 1.08
+    elif cls == "explorer" and rnd.random() < 0.4:
+        sup_col = np.array(hexrgb("#e9e6de"), float)
+    sup_style = hull_style if sup_col is not white else None
+
+    def P(u, v):
+        u, v = np.asarray(u, float), np.asarray(v, float)
+        return stern[None] + u[..., None] * ax[None] + v[..., None] * side[None]
+
+    def P3(u, v, z):
+        q = P(np.array([u]), np.array([v]))[0]
+        return np.array([q[0], q[1], z])
+
+    # ---- hull
+    plumb = cls == "explorer"
+    fb = float(np.clip(0.65 + 0.052 * L, 0.8, 5.2)) * (0.8 if "sail" in cls else 1.1 if plumb else 1.0)
+    if cls == "rib":
+        fb = 0.75
+    sheer = fb * (0.28 if plumb else 0.12 if "sail" in cls else 0.2)
+    fs, pw = (0.6, 2.6) if plumb else (0.5, 1.7) if "sail" not in cls else (0.38, 1.5)
+    F = np.array([0, 0.15, 0.3, 0.45, 0.55, 0.64, 0.73, 0.81, 0.88, 0.94, 0.98, 1.0])
+
+    def hb(f):
+        f = np.asarray(f, float)
+        k = np.clip((f - fs) / (1 - fs), 0, 1)
+        stern_w = 0.9 if "sail" not in cls else 0.78
+        return W / 2 * np.where(f <= fs, stern_w + (1 - stern_w) * np.clip(f / fs * 2, 0, 1),
+                                np.sqrt(np.clip(1 - k ** pw, 0, 1)))
+
+    def ring(u0, u1, wf):
+        u = u0 + F * (u1 - u0)
+        v = hb(F) * wf
+        uu = np.concatenate([u, u[-2::-1]])
+        vv = np.concatenate([-v, v[-2::-1]])
+        return uu, vv
+
+    wl_end = 0.985 if plumb else 0.9 if "sail" in cls else 0.87
+    u_wl, v_wl = ring(0.02 * L, wl_end * L, 0.8)
+    u_ch, v_ch = ring(0.005 * L, (wl_end + 0.6 * (1 - wl_end)) * L, 0.97)
+    u_dk, v_dk = ring(0.0, L, 1.0)
+    f_dk = u_dk / L
+    zdk = fb + sheer * f_dk ** 2
+    zch = 0.42 * fb + 0.6 * sheer * f_dk ** 2
+    WL, CH, DK = P(u_wl, v_wl), P(u_ch, v_ch), P(u_dk, v_dk)
+    n_ = len(u_dk)
+    boot = np.array(hexrgb(rnd.choice(["#1b2433", "#1b2433", "#0f2f4d", "#2b2f33"])), float)
+    if dark_hull:
+        boot = np.array(hexrgb("#e8e6e0"), float) if rnd.random() < 0.5 else hull_col * 0.7
+    loft(m, WL, np.full(n_, -0.4), WL, np.full(n_, 0.22), boot, HULL)
+    loft(m, WL, np.full(n_, 0.22), CH, zch, hull_col * 0.97, HULL, style=hull_style)
+    accent = None
+    if not dark_hull and L >= 8.5 and rnd.random() < (0.35 if "sail" not in cls else 0.25):
+        accent = np.array(hexrgb(rnd.choice(["#1f2d45", "#1f2d45", "#6d7780", "#9a7b46", "#2a5a8a"])), float)
+    lev = [(0.0, hull_col), (0.68, accent), (0.84, hull_col)] if accent is not None else [(0.0, hull_col)]
+    lev.append((1.0, None))
+    for (t0, c0), (t1, _) in zip(lev[:-1], lev[1:]):
+        A = CH + (DK - CH) * t0
+        B = CH + (DK - CH) * t1
+        loft(m, A, zch + (zdk - zch) * t0, B, zch + (zdk - zch) * t1, c0, HULL,
+             style=hull_style if c0 is hull_col else None)
+    cen = P(np.array([0.45 * L]), np.array([0.0]))[0]
+    fan(m, DK, zdk, cen, fb + 0.06 * fb, teak if (cls in ("sail", "bigsail") and rnd.random() < 0.5) else deck_col, HULL)
+    # Bulwark (motor yachts, solid) or toe rail and guard rail (sailing).
+    inner = P(*ring(0.03 * L, 0.975 * L, 0.93))
+    if L > 8.5 and "sail" not in cls and cls != "rib":
+        bh = 0.5 if L < 20 else 0.9 if L < 45 else 1.1
+        loft(m, DK, zdk, DK, zdk + bh, hull_col if big and rnd.random() < 0.5 else white, HULL,
+             style=hull_style if big else None)
+        loft(m, inner, zdk + bh, inner, zdk, white * 0.9, HULL)
+        if L < 24:
+            ri = P(*ring(0.06 * L, 0.96 * L, 0.9))
+            loft(m, ri, zdk + bh + 0.38, ri, zdk + bh + 0.43, steel, HULL)
+    elif "sail" in cls:
+        loft(m, DK, zdk, DK, zdk + 0.07, teak * 0.9, HULL)
+        ri = P(*ring(0.02 * L, 0.95 * L, 0.96))
+        for h_ in (0.42, 0.68):
+            loft(m, ri, zdk + h_, ri, zdk + h_ + 0.035, steel * 0.9, HULL)
+    # Swim platform across the transom.
+    if L >= 9 and cls != "rib":
+        dp = min(0.6 + 0.025 * L, 3.2)
+        sp = P(np.array([-dp / 2 + 0.05]), np.array([0.0]))[0]
+        _box(m, *sp, ax, dp, W * 0.84, 0.2, 0.42, teak * 0.95, kind=HULL)
+    # Hull windows (big motor yachts): long dark lights along the side.
+    if big and cls != "explorer" or (cls == "explorer" and L > 40):
+        zc = 0.6 * fb
+        hw = min(0.25 + 0.012 * L, 0.7)
+        nw = int(np.clip(L / 14, 2, 6))
+        seg = (0.58 - 0.24) * L
+        wlen = seg / nw * (0.62 if rnd.random() < 0.6 else 0.9)
+        for s in (-1, 1):
+            for k in range(nw):
+                a0 = 0.24 * L + seg * (k + 0.5) / nw - wlen / 2
+                a1 = a0 + wlen
+                vv = s * (W / 2 * 0.985 + 0.04)
+                q = P(np.array([a0, a1, a1, a0]), np.full(4, vv))
+                zz = np.array([zc - hw / 2, zc - hw / 2, zc + hw / 2, zc + hw / 2])
+                pp = enu_fast(q[:, 0], q[:, 1], zz)
+                idx = np.array([0, 1, 2, 0, 2, 3]) if s < 0 else np.array([0, 2, 1, 0, 3, 2])
+                nrm = enu_fast(np.array([q[0][0] + side[0] * s]), np.array([q[0][1] + side[1] * s]),
+                               np.array([zz[0]]))[0] - pp[0]
+                m.add(pp, nrm / (np.linalg.norm(nrm) + 1e-9), glass, HULL, idx=idx, style=GLASS)
+
+    stats["yachts"] += 1
+    stats.setdefault("yacht_classes", {})
+    stats["yacht_classes"][cls] = stats["yacht_classes"].get(cls, 0) + 1
+
+    # ---- deckhouses
+    FT = np.array([0, 0.3, 0.55, 0.7, 0.82, 0.91, 0.97, 1.0])
+
+    def house_ring(a0, a1, half, blunt=0.3, w_front=None):
+        """A deckhouse plan: straight sides, a rounded front (a flat nose
+        `blunt` of the half-width wide)."""
+        f = FT
+        k = np.clip((f - 0.55) / 0.45, 0, 1)
+        v = half * np.maximum(np.sqrt(np.clip(1 - k ** 1.8, 0, 1)), blunt * (f > 0.9))
+        u = a0 + f * (a1 - a0)
+        return np.concatenate([u, u[::-1]]), np.concatenate([-v, v[::-1]])
+
+    def tier(a0, a1, half, z, th, rake, g0=0.3, g1=0.85, col=None, ov_aft=0.0, roof_col=None, blunt=0.3,
+             tilt_in=0.12):
+        col = sup_col if col is None else col
+        if a1 - a0 < 1.5 or half < 0.4:
+            return None
+        lo = house_ring(a0, a1, half, blunt)
+        hi = house_ring(a0 + 0.05, a1 - rake, half - tilt_in, blunt)
+        LO, HI = P(*lo), P(*hi)
+        k = len(lo[0])
+        for t0, t1, c, st in ((0, g0, col, sup_style), (g0, g1, glass, GLASS), (g1, 1.0, col, sup_style)):
+            if t1 - t0 < 1e-3:
+                continue
+            loft(m, LO + (HI - LO) * t0, np.full(k, z + th * t0), LO + (HI - LO) * t1, np.full(k, z + th * t1),
+                 c, HULL, style=st)
+        # The roof: a thin slab overhanging the walls, reaching aft over
+        # the open deck behind.
+        ov = Polygon(P(*house_ring(a0 - ov_aft, a1 - rake + 0.25, half + 0.12, blunt))).buffer(0)
+        if isinstance(ov, Polygon):
+            ov = orient(ov, 1.0)
+            add_walls(m, ov, z + th, z + th + 0.16, z, 100, col * 0.93, HULL, min_edge=0.01)
+            add_roof(m, ov, z + th + 0.16, (roof_col if roof_col is not None else col) * 0.98, False)
+        return z + th + 0.16
+
+    def mast(u, z, h, domes=True):
+        """Radar mast: a slim raked post with a yard across, a radar bar
+        and a satellite dome on a short pedestal behind."""
+        c = P3(u, 0, 0)
+        mc = white * 0.97
+        _stay(m, c + [0, 0, z], P3(u - 0.12 * h, 0, z + h), 0.12 + 0.002 * L, mc)
+        yd = P3(u - 0.08 * h, 0, 0)
+        _box(m, yd[0], yd[1], ax, 0.15, 0.8 + 0.035 * L, z + h * 0.68, z + h * 0.68 + 0.1, mc, kind=HULL)
+        rb = P3(u - 0.12 * h + 0.1, 0, 0)
+        _box(m, rb[0], rb[1], ax, 0.16, 0.6 + 0.02 * L, z + h + 0.05, z + h + 0.17, np.array(hexrgb("#2a2d31"), float),
+             kind=HULL)
+        if domes:
+            r_ = min(0.3 + 0.008 * L, 0.85)
+            q = P3(u - 0.3 * h - r_, 0, 0)
+            _box(m, q[0], q[1], ax, 0.25, 0.25, z, z + 0.35 * h, mc, kind=HULL)
+            _ball(m, q[0], q[1], z + 0.35 * h + r_ * 0.75, r_, white, None, nu=8, nv=5)
+
+    def tender(u_mid, z, length):
+        """A small boat stowed on deck (superyachts' aft deck, explorers)."""
+        c = P(np.array([u_mid - length / 2]), np.array([0.0]))[0]
+        tw = length / 2.6
+        f = np.array([0, 0.4, 0.7, 0.88, 1.0])
+        vv = tw / 2 * np.sqrt(np.clip(1 - np.clip((f - 0.4) / 0.6, 0, 1) ** 1.6, 0, 1))
+        uu = np.concatenate([f, f[-2::-1]]) * length
+        vv = np.concatenate([-vv, vv[-2::-1]])
+        R = c[None] + uu[:, None] * ax[None] + vv[:, None] * side[None]
+        tc = np.array(hexrgb(rnd.choice(["#f2f0ea", "#2b3a4f", "#7d858c"])), float)
+        loft(m, R, np.full(len(R), z), R, np.full(len(R), z + 0.7), tc, HULL)
+        fan(m, R, np.full(len(R), z + 0.7), c + ax * length * 0.4, z + 0.7, deck_col, HULL)
+
+    z = float(fb + 0.04)
+    if cls in ("day", "rib"):
+        stats["day_boats"] = stats.get("day_boats", 0) + 1
+        if cls == "rib":
+            tube = np.array(hexrgb(rnd.choice(["#3a3f45", "#2a2d31", "#5b6168", "#e9e6df"])), float)
+            tr = P(*ring(0.0, 0.99 * L, 1.04))
+            loft(m, tr, np.full(n_, 0.15), tr, zdk + 0.05, tube, HULL)
+        for q in to_polys(orient(Polygon(P(*house_ring(0.08 * L, 0.6 * L, W * 0.36))).buffer(0), 1.0)):
+            add_roof(m, orient(q, 1.0), fb * 1.04, hexrgb("#d8d3c7"), False)
+        c_ = P3(0.5 * L, 0, 0)
+        _box(m, c_[0], c_[1], ax, 0.9, 0.75, fb, fb + 0.75, white * 0.97, kind=HULL)
+        g_ = P3(0.5 * L + 0.5, 0, 0)
+        _box(m, g_[0], g_[1], ax, 0.08, 0.9, fb + 0.75, fb + 1.15, glass, kind=HULL)
+        cush = np.array(hexrgb(rnd.choice(["#e9e4d6", "#2f4a68", "#d8d2c0", "#b9b2a3"])), float)
+        for q in to_polys(Polygon(P(*house_ring(0.66 * L, 0.86 * L, W * 0.3))).buffer(0)):
+            add_roof(m, orient(q, 1.0), fb + 0.14, cush, False)
+        return
+
+    if cls in ("sail", "bigsail"):
+        stats["sailing_yachts"] = stats.get("sailing_yachts", 0) + 1
+        # Coachroof with a row of dark ports, a sprayhood at its aft end,
+        # the cockpit aft; the mast on the coachroof, the boom under its
+        # sail cover; stays to the bow, the stern and the sides.
+        a0, a1 = 0.32 * L, 0.7 * L
+        zt = tier(a0, a1, W * 0.31, fb, 0.55 + 0.02 * L, 0.6, g0=0.45, g1=0.72, col=white, ov_aft=0, blunt=0.45,
+                  tilt_in=0.08)
+        if cls == "bigsail":
+            zt = tier(0.38 * L, 0.55 * L, W * 0.24, zt or fb, 1.6, 0.6, g0=0.2, g1=0.9, col=white) or zt
+        zt = zt or fb + 0.7
+        hood = np.array(hexrgb(rnd.choice(["#1f3f66", "#2c3e50", "#c8c1b0", "#6a6e72"])), float)
+        hp = P3(a0 + 0.2, 0, 0)
+        _box(m, hp[0], hp[1], ax, 0.9, W * 0.55, zt - 0.1, zt + 0.55, hood, kind=HULL)
+        for q in to_polys(Polygon(P(*house_ring(0.06 * L, 0.3 * L, W * 0.33))).buffer(0)):
+            add_roof(m, orient(q, 1.0), fb - 0.2, teak * 0.9, False)
+        um = 0.58 * L
+        mh = (1.32 * L + 2.0) if cls == "sail" else 1.15 * L + 4
+        mb = P3(um, 0, zt)
+        top = P3(um, 0, zt + mh)
+        spar = np.array(hexrgb(rnd.choice(["#c9ccd0", "#c9ccd0", "#2a2d31"])), float)
+        _box(m, mb[0], mb[1], ax, 0.28 + 0.004 * L, 0.18 + 0.003 * L, zt, zt + mh, spar, kind=HULL)
+        for hf in (0.4, 0.7):
+            sp_ = P3(um, 0, 0)
+            _box(m, sp_[0], sp_[1], ax, 0.08, W * 0.75 * (1.1 - hf), zt + mh * hf, zt + mh * hf + 0.06, spar, kind=HULL)
+        bl = 0.36 * L
+        bc = P3(um - bl / 2, 0, 0)
+        _box(m, bc[0], bc[1], ax, bl, 0.45, zt + 1.3, zt + 1.85, hood, kind=HULL)
+        bow = P3(0.995 * L, 0, zdk[len(F) - 1] + 0.1)
+        sterm = P3(0.02 * L, 0, fb + 0.3)
+        r_ = 0.02 + 0.0006 * L
+        _stay(m, top, bow, r_, steel)
+        _stay(m, top - [0, 0, 0.5], sterm, r_, steel)
+        for s_ in (-1, 1):
+            ch = P3(um - 0.2, s_ * W * 0.45, fb + 0.1)
+            _stay(m, top - [0, 0, mh * 0.1], ch, r_, steel)
+        return
+
+    # Motor yachts.
+    if cls == "sport":
+        # Sports cruiser: one low, sleek, raked deckhouse, mostly glass,
+        # its hardtop reaching aft over the cockpit.
+        z1 = tier(0.3 * L, 0.68 * L, W * 0.42, z, 1.05 + 0.02 * L, 0.55 + 0.04 * L, g0=0.15, g1=0.9, ov_aft=0.14 * L,
+                  blunt=0.4, tilt_in=0.2)
+        for q in to_polys(Polygon(P(*house_ring(0.04 * L, 0.26 * L, W * 0.38))).buffer(0)):
+            add_roof(m, orient(q, 1.0), fb + 0.08, teak, False)
+        cush = np.array(hexrgb(rnd.choice(["#e9e4d6", "#d8d2c0", "#2f3a46"])), float)
+        for q in to_polys(Polygon(P(*house_ring(0.72 * L, 0.88 * L, W * 0.28))).buffer(0)):
+            add_roof(m, orient(q, 1.0), zdk[len(F) - 4] + 0.1, cush, False)
+        return
+
+    if cls == "flybridge":
+        # Main deck saloon with big windows, then the flybridge: a low wall
+        # round an open deck, the helm, a hardtop on four posts.
+        th = 1.9 + 0.02 * L
+        z1 = tier(0.2 * L, 0.72 * L, W * 0.44, z, th, 0.6 + 0.02 * L, g0=0.22, g1=0.86, ov_aft=0.12 * L)
+        if z1 is None:
+            return
+        fl = P(*house_ring(0.16 * L, 0.6 * L, W * 0.4, blunt=0.4))
+        k = len(fl)
+        loft(m, fl, np.full(k, z1), fl, np.full(k, z1 + 0.85), sup_col, HULL, style=sup_style)
+        ws = P(*house_ring(0.5 * L, 0.6 * L, W * 0.36, blunt=0.4))
+        loft(m, ws, np.full(k, z1 + 0.85), ws, np.full(k, z1 + 1.15), glass, HULL, style=GLASS)
+        hc = P3(0.53 * L, 0, 0)
+        _box(m, hc[0], hc[1], ax, 0.8, W * 0.3, z1, z1 + 1.0, sup_col, kind=HULL)
+        ht = np.array(hexrgb("#f2f0ea" if rnd.random() < 0.7 else rnd.choice(["#203550", "#cfc8b8"])), float)
+        a0_, a1_, hw_ = 0.22 * L, 0.5 * L, W * 0.38
+        ztop = z1 + 2.2
+        for uu in (a0_ + 0.3, a1_ - 0.3):
+            for s_ in (-1, 1):
+                _stay(m, P3(uu, s_ * (hw_ - 0.2), z1), P3(uu, s_ * (hw_ - 0.2), ztop), 0.05, steel)
+        hp_ = orient(Polygon(P(*house_ring(a0_, a1_, hw_, blunt=0.5))).buffer(0), 1.0)
+        add_walls(m, hp_, ztop, ztop + 0.14, ztop, 100, ht * 0.94, HULL, min_edge=0.01)
+        add_roof(m, hp_, ztop + 0.14, ht, False)
+        if L > 16:
+            mast(0.42 * L, ztop + 0.14, 0.6 + 0.03 * L, domes=L > 20)
+        return
+
+    # Motor yacht, superyacht, explorer: decks stepping back.
+    if cls == "explorer":
+        tiers = 2 if L < 40 else 3 if L < 65 else 4
+        th = 2.6 + 0.005 * L
+        z_ = z
+        for t_ in range(tiers):
+            a0 = (0.3 + 0.04 * t_) * L
+            a1 = (0.86 - 0.05 * t_) * L
+            z2 = tier(a0, a1, W / 2 * (0.9 - 0.08 * t_), z_, th, 0.25 + 0.15 * t_, g0=0.42, g1=0.82,
+                      ov_aft=0.03 * L, blunt=0.55, tilt_in=0.05)
+            if z2 is None:
+                break
+            z_ = z2
+        mast(0.66 * L, z_, 2.5 + 0.06 * L)
+        # The aft deck as a working deck: a tender and a crane.
+        tender(0.15 * L, z, min(0.17 * L, 9))
+        cb = P3(0.28 * L, W * 0.3, 0)
+        crane = np.array(hexrgb(rnd.choice(["#d8b24a", "#f2f0ea", "#f2f0ea"])), float)
+        _box(m, cb[0], cb[1], ax, 0.7, 0.7, z, z + 3.2, crane, kind=HULL)
+        _stay(m, P3(0.28 * L, W * 0.3, z + 3.0), P3(0.15 * L, 0, z + 4.4), 0.18, crane)
+        return
+
+    if cls == "super":
+        tiers = int(np.clip(round(L / 19), 3, 5))
+        th = 2.9 + 0.006 * L
+    else:
+        tiers = 1 if L < 26 else 2 if L < 36 else 3
+        th = 2.5
+    z_ = z
+    for t_ in range(tiers):
+        a0 = (0.16 + 0.065 * t_ + (0.03 if t_ == tiers - 1 and tiers > 2 else 0)) * L
+        a1 = (0.76 - 0.055 * t_ - (0.05 if t_ == tiers - 1 and tiers > 2 else 0)) * L
+        half = W / 2 * (0.9 - 0.07 * t_)
+        rake = min(2.4, 0.5 * th + 0.025 * L) * (1.3 if cls == "super" else 1.0)
+        # Modern superyachts: tall glass on the upper decks.
+        g0, g1 = (0.22, 0.86) if cls == "super" and t_ > 0 else (0.28, 0.84)
+        z2 = tier(a0, a1, half, z_, th, rake, g0=g0, g1=g1, ov_aft=(0.07 if t_ == 0 else 0.05) * L)
+        if z2 is None:
+            break
+        z_ = z2
+    if L > 20:
+        mast((0.5 + 0.015 * tiers) * L, z_, min(1.2 + 0.05 * L, 5.0))
+    if cls == "super" and L > 55:
+        # A tender stowed on the foredeck.
+        tender(0.83 * L, float(zdk[len(F) - 4]) + 0.05, min(0.1 * L, 8.5))
+
+
 def yachts(m, ortho, sea, stats, ways=(), photo=None):
     """The boats in Port Hercule, where the IGN photo shows them (see
     photo_berths), and in Mareterra's marina (see mareterra_berths), rebuilt
-    as clean stylised boats: white hull with a dark boot stripe, decks and
-    stepped superstructures with dark window bands; small open boats and
-    a few sailing yachts among them."""
+    by build_yacht: day boats and RIBs, sports cruisers, flybridge and
+    motor yachts, superyachts, explorers and sailing yachts, in white,
+    navy, silver and grey."""
     # Piers and pontoons (built as decks by piers()): white shapes on them
     # are tents, kiosks and roofs, never boats.
     pim = Image.new("L", (sea.shape[1], sea.shape[0]), 0)
@@ -8818,18 +9221,6 @@ def yachts(m, ortho, sea, stats, ways=(), photo=None):
 
     def build(stern, ax, L, W, sail_odds=0.1):
         side = np.array([-ax[1], ax[0]])
-        # What sort of boat: under 8.5 m an open day boat; a share of the
-        # 9-18 m berths are sailing yachts (slimmer, a mast); the rest
-        # motor yachts.
-        sail = 9 <= L <= 18 and rnd.random() < sail_odds
-        if sail:
-            W = min(W, L / 3.3)
-
-        def plan(along0, along1, half):
-            q = [(stern + ax * a + side * s) for a, s in
-                 [(along0, -half), (along1, -half), (along1, half), (along0, half)]]
-            return orient(Polygon(q), 1.0)
-
         hull = orient(Polygon([stern + ax * u + side * s for u, s in hull_outline(L, W)]), 1.0)
         if not hull.is_valid:
             hull = hull.buffer(0)
@@ -8841,112 +9232,7 @@ def yachts(m, ortho, sea, stats, ways=(), photo=None):
                 return False
         placed.append(hull)
         YACHT_PLANS.append(hull)
-        hull_h = min(0.8 + 0.045 * L, 4.5)
-        white = np.array(hexrgb(rnd.choice(["#f6f5f1"] * 5 + ["#eceae4", "#eceae4", "#2a3c55"])))
-        dark_hull = white.mean() < 100
-        stripe = np.array(hexrgb(rnd.choice(["#1f2a3a", "#1f2a3a", "#0e3a5c", "#6d7780"]))) if not dark_hull else np.array(hexrgb("#f2efe8"))
-        top = np.array(hexrgb("#f6f5f1"))
-        glass = np.array(hexrgb("#1a2430"))
-        # The hull, lofted: narrower at the waterline than at the deck (the
-        # sides flare out and catch the light), the sheer rising to the bow,
-        # a dark boot stripe at the water, a bulwark round the deck.
-        n_ = len(hull_outline(L, W))
-        wl = np.array(hull_outline(L * 0.9, W * 0.82)) + [0.015 * L, 0]
-        dk = np.array(hull_outline(L, W))
-        sheer = lambda u: hull_h + 0.22 * hull_h * np.clip(u / L, 0, 1) ** 2
-        to_xy = lambda q: stern[None] + q[:, :1] * ax[None] + q[:, 1:2] * side[None]
-        WL, DK = to_xy(wl), to_xy(dk)
-        loft(m, WL, np.full(n_, -0.4), WL, np.full(n_, 0.3), stripe * 0.9, HULL)
-        loft(m, WL, np.full(n_, 0.3), DK, sheer(dk[:, 0]), white, HULL)
-        zdk = sheer(dk[:, 0])
-        cen = to_xy(np.array([[0.45 * L, 0.0]]))[0]
-        fan(m, DK, zdk, cen, hull_h + 0.06 * hull_h, hexrgb("#e9e6de") if not dark_hull else hexrgb("#d9d4c8"), HULL)
-        if L > 8:
-            inner = to_xy(np.array(hull_outline(L * 0.985, W * 0.94)) + [0.01 * L, 0])
-            loft(m, DK, zdk, DK, zdk + 0.55, white, HULL)
-            loft(m, inner, zdk + 0.55, inner, zdk, white * 0.92, HULL)     # inside face
-        if L < 8.5:
-            # Open day boat: a low cockpit, a centre console with its
-            # windscreen, a sun cushion on the foredeck.
-            stats["yachts"] += 1
-            stats["day_boats"] = stats.get("day_boats", 0) + 1
-            for q in to_polys(plan(0.08 * L, 0.6 * L, W * 0.36).intersection(hull.buffer(-0.25))):
-                add_roof(m, orient(q, 1.0), hull_h * 1.06 + 0.03, hexrgb("#d8d3c7"), False)
-            c_ = to_xy(np.array([[0.5 * L, 0.0]]))[0]
-            _box(m, *c_, ax, 0.9, 0.75, hull_h, hull_h + 0.75, white * 0.97)
-            g_ = to_xy(np.array([[0.5 * L + 0.5, 0.0]]))[0]
-            _box(m, *g_, ax, 0.08, 0.9, hull_h + 0.75, hull_h + 1.15, glass)
-            for q in to_polys(plan(0.66 * L, 0.84 * L, W * 0.3).intersection(hull.buffer(-0.2))):
-                add_roof(m, orient(q, 1.0), hull_h + 0.12, hexrgb(rnd.choice(["#e9e4d6", "#2f4a68", "#d8d2c0"])), False)
-            return True
-        if sail:
-            # Sailing yacht: a low coachroof with dark ports, a cockpit
-            # aft, the mast a third of the way back and the boom to the
-            # cockpit, sail furled under a blue cover.
-            stats["yachts"] += 1
-            stats["sailing_yachts"] = stats.get("sailing_yachts", 0) + 1
-            lo = to_xy(np.array(hull_outline(0.42 * L, W * 0.62)) + [0.3 * L, 0])
-            hi = to_xy(np.array(hull_outline(0.4 * L, W * 0.55)) + [0.31 * L, 0])
-            loft(m, lo, np.full(len(lo), hull_h), hi, np.full(len(hi), hull_h + 0.7), top, HULL, band=True)
-            roof = Polygon(hi).buffer(0)
-            if isinstance(roof, Polygon):
-                add_roof(m, orient(roof, 1.0), hull_h + 0.7, top * 0.97, False)
-            for q in to_polys(plan(0.05 * L, 0.28 * L, W * 0.33).intersection(hull.buffer(-0.3))):
-                add_roof(m, orient(q, 1.0), hull_h * 1.06 + 0.03, hexrgb("#b88a5c"), False)
-            mp = to_xy(np.array([[0.62 * L, 0.0]]))[0]
-            mh = 1.35 * L + 1.5
-            steel = np.array(hexrgb("#c9ccd0"))
-            _box(m, *mp, ax, 0.22, 0.16, hull_h + 0.7, hull_h + mh, steel, style=METAL)
-            bm_ = to_xy(np.array([[0.62 * L - 0.18 * L, 0.0]]))[0]
-            _box(m, *bm_, ax, 0.36 * L, 0.42, hull_h + 1.6, hull_h + 2.05, np.array(hexrgb("#1f3f66")))
-            return True
-        if L > 9:
-            aft = plan(0.03 * L, 0.2 * L, W * 0.4).intersection(hull.buffer(-0.4))
-            for q in to_polys(aft):
-                add_roof(m, orient(q, 1.0), hull_h + 0.05, hexrgb("#b88a5c"), False)   # teak
-        # Superstructure: decks stepping back, each with a rounded, raked
-        # front like a real motor yacht's (a hull-shaped plan, not a box),
-        # a band of dark glass running round (the shader's window band on
-        # HULL walls) and an overhanging roof; a radar arch on top.
-        tiers = 1 if L < 12 else 2 if L < 24 else 3 if L < 45 else 4
-        z = hull_h + 0.05
-        for t_ in range(tiers):
-            a0 = (0.17 + 0.07 * t_) * L
-            a1 = (0.74 - 0.05 * t_) * L
-            half = W / 2 * (0.86 - 0.09 * t_)
-            if a1 - a0 < 2.2 or half < 0.6:
-                break
-            th = 2.4 if L > 14 else 1.7
-            rake = min(1.6, 0.45 * th + 0.02 * L)
-            lo_p = np.array(hull_outline(a1 - a0, 2 * half)) + [a0, 0]
-            hi_p = np.array(hull_outline(a1 - a0 - rake, 2 * half - 0.35)) + [a0 + 0.1, 0]
-            lo, hi = to_xy(lo_p), to_xy(hi_p)
-            loft(m, lo, np.full(len(lo), z), hi, np.full(len(hi), z + th),
-                 top if t_ else white if not dark_hull else top, HULL, band=True)
-            roof = Polygon(hi).buffer(0)
-            if isinstance(roof, Polygon):
-                add_roof(m, orient(roof, 1.0), z + th, top * 0.96, False)
-                # The roof's overhang: a thin slab a little wider than the deck,
-                # reaching further aft over the open deck behind.
-                ovp = to_xy(np.array(hull_outline(a1 - a0 - rake + 0.5, 2 * half)) + [a0 - (0.06 * L if t_ == 0 else 0.6), 0])
-                ov = Polygon(ovp).buffer(0)
-                if isinstance(ov, Polygon):
-                    ov = orient(ov, 1.0)
-                    add_walls(m, ov, z + th, z + th + 0.14, z, 100, top * 0.9, PLAIN)
-                    add_roof(m, ov, z + th + 0.14, top * 0.97, False)
-            z += th + 0.14
-        if L > 16:
-            # Radar arch: two raked legs and a bar over the top deck.
-            c_ = to_xy(np.array([[(0.5 + 0.02 * tiers) * L, 0.0]]))[0]
-            hw_ = W / 2 * 0.45
-            ah = min(2.6, 0.9 + 0.035 * L)
-            col_a = np.array(hexrgb("#ecebe6"))
-            for sgn in (-1, 1):
-                _box(m, *(c_ + side * sgn * hw_), ax, 0.5, 0.25, z, z + ah, col_a)
-            _box(m, *c_, ax, 0.5, 2 * hw_ + 0.25, z + ah - 0.3, z + ah, col_a)
-            if L > 30:
-                _box(m, *c_, ax, 0.25, 0.25, z + ah, z + ah + min(3.5, 0.06 * L), np.array(hexrgb("#dedad2")))
-        stats["yachts"] += 1
+        build_yacht(m, stern, ax, L, W, rnd, stats, sail_odds)
         return True
 
     found = photo_berths(photo if photo is not None else ortho, water, ways, moor_d)
@@ -8957,11 +9243,13 @@ def yachts(m, ortho, sea, stats, ways=(), photo=None):
     if MT is not None:
         found = itertools.chain(found, mareterra_berths(ways, sea, on_pier))
     for stern, ax, L, W, how in found:
-        if build(stern, ax, L, W, sail_odds=0.3 if how == "marina" else 0.1):
+        # Fontvieille's port holds far more sailing boats than Port Hercule.
+        odds = 0.3 if how == "marina" else 0.35 if FONTVIEILLE_PORT.contains(Point(*stern)) else 0.12
+        if build(stern, ax, L, W, sail_odds=odds):
             stats["boats_by_berth"][how] = stats["boats_by_berth"].get(how, 0) + 1
 
 
-def loft(m, A, za, B, zb, col, kind, band=False):
+def loft(m, A, za, B, zb, col, kind, band=False, style=None):
     """Side walls between two rings of the same length (closed: first point
     repeated or not): A at heights za, B at zb. band=True gives the wall the
     0..1 height coordinate that draws the window band on HULL walls."""
@@ -8983,7 +9271,7 @@ def loft(m, A, za, B, zb, col, kind, band=False):
     v = np.array([0.0, 0.0, 1.0, 1.0]) if band else np.zeros(4)
     uv = np.stack([np.tile([0.0, 1.0, 1.0, 0.0], (k, 1)), np.tile(v, (k, 1))], -1)
     idx = (np.arange(k)[:, None] * 4 + np.array([0, 1, 2, 0, 2, 3])[None]).ravel()
-    m.add(P.reshape(-1, 3), np.repeat(nrm, 4, 0), col, kind, uv=uv.reshape(-1, 2), idx=idx)
+    m.add(P.reshape(-1, 3), np.repeat(nrm, 4, 0), col, kind, uv=uv.reshape(-1, 2), idx=idx, style=style)
 
 
 def fan(m, ring, z, centre, zc, col, kind):
