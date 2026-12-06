@@ -857,7 +857,7 @@
    ]
   ]
  ],
- "triangles": 5924876,
+ "triangles": 6004884,
  "tunnel": true,
  "drive": {
   "file": "monte-carlo-drive.png",
@@ -1026,8 +1026,19 @@
   "photo outline": 43,
   "marina": 16
  },
+ "yacht_classes": {
+  "super": 14,
+  "explorer": 10,
+  "day": 301,
+  "rib": 160,
+  "motor": 76,
+  "sport": 233,
+  "sail": 49,
+  "flybridge": 108,
+  "bigsail": 3
+ },
  "day_boats": 461,
- "sailing_yachts": 36,
+ "sailing_yachts": 52,
  "quay_wall_m": 2471,
  "bridges": 47,
  "diving_towers": 1,
@@ -1188,7 +1199,7 @@
   "roads": 359813,
   "buildings": 65480,
   "trees": 1795816,
-  "harbour": 50628,
+  "harbour": 67244,
   "photo roofs": 0
  },
  "roof_kit": 3162,
