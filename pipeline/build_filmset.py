@@ -1323,6 +1323,8 @@ def paint_ground(ways, mnt, sea, bmask, canopy, ortho, shadow=None, roofs=None):
     digue_paint(poly, line)
     # Larvotto's promenades and beach: grey under their slabs (shade only).
     larvotto_paint(poly)
+    # The Grimaldi Forum's esplanade and the avenue's pavement beside it.
+    gf_paint(poly)
     if ARMES is not None:
         # Place d'Armes and the Rampe Major in their brick red (the viewer
         # reads the shade against it and lays the bricks).
@@ -1384,6 +1386,9 @@ def paint_ground(ways, mnt, sea, bmask, canopy, ortho, shadow=None, roofs=None):
                 continue                # the Japanese Garden's ponds: below
             if t.get("leisure") == "swimming_pool" and t.get("sport") == "swimming":
                 race_pool(d, xy, pts, px)
+            elif GFE is not None and t.get("natural") == "water" and \
+                    Polygon(GF_ESP_CLIP).buffer(3).intersects(Polygon(pts).buffer(0)):
+                poly(pts, "#3d6366")     # the pond by the Forum's esplanade: dark water, not a pool's blue
             else:
                 poly(pts, "#3e98a8")
     if JG is not None:
@@ -3711,6 +3716,20 @@ def buildings(m, feats, mns, mnt, ortho, stats, facades, photo=None):
             if key in GF_PARTS:
                 forum.append(poly)
                 continue
+            if key == GF_PAVILION:
+                # (a glass pavilion at the esplanade's south-east corner, its
+                # blue glass roof about 3 m over the esplanade: not a villa)
+                gq = shapely.line_interpolate_point(poly.exterior, np.linspace(0, poly.exterior.length, 24))
+                gb = mntR.sample(shapely.get_x(gq), shapely.get_y(gq))
+                zb = float(np.nanmin(gb)) if np.isfinite(gb).any() else GF_ESP_Z
+                add_walls(m, poly, zb - 0.4, GF_ESP_Z + 3.0, zb, 3.4, np.array(hexrgb("#55666c")), WALL_GLASS, style=S_GLASS)
+                add_walls(m, poly, GF_ESP_Z + 3.0, GF_ESP_Z + 3.35, GF_ESP_Z + 3.0, 100, np.array(hexrgb("#dfe2e2")), PLAIN)
+                lx, ly = photo["lean"] if photo is not None else (0.0, 0.0)
+                hz = GF_ESP_Z + 3.35 - zb
+                add_roof(m, poly, GF_ESP_Z + 3.35, np.array(hexrgb("#4f7f9c")), False,
+                         photo=None if photo is None else dict(photo, shift=(hz * lx, hz * ly)))
+                footprint.append(poly)
+                continue
             if key == NEUEHOUSE:
                 footprint.append(neuehouse(m, poly, mntR))
                 stats["landmarks"] = stats.get("landmarks", 0) + 1
@@ -4251,6 +4270,225 @@ def buildings(m, feats, mns, mnt, ortho, stats, facades, photo=None):
     footprint += kennedy_block(m, mntR, stats, footprint)
     BAY_NOW = GROUND_R = SHOP_NOW = None
     return footprint
+
+
+# ------------------------------------------------- Grimaldi Forum esplanade ----
+# The ground round the Forum's glass hall. The 2021 LiDAR shows the esplanade
+# (Esplanade Princesse Grace, 1 794 m2, the Forum's main entrance between
+# the hall and the Japanese Garden) as one flat level at 7.5 m NGF, a wall
+# about 1.7 m high above the pavement of Avenue Princesse Grace (5.6-6.3 m).
+# Left to the 3 m ground grid it came out lumpy, ramped down into the
+# avenue, and painted from the generic map: footway lines drawn across it,
+# green smudges and dark blots where the photo and the LiDAR saw the
+# 2021-22 building site next door. Rebuilt from the 20 cm photo (2023) and
+# street photos (Mapillary 2019-2025; Wikimedia Commons "Station MonaBike
+# (Grimaldi Forum) en novembre 2021"): pale cream stone slabs round the
+# hall, a square of grey-taupe slabs in a lighter taupe frame in front of
+# it, and the avenue's pavement in red brick laid in stretcher courses at
+# the foot of a warm rendered wall with a steel railing on top.
+GF_ESP_Z = 7.5                       # m NGF: the esplanade (LiDAR 7.4-7.6)
+GF_PAVILION = "BATIMENT0000000074070284"   # glass pavilion at its south-east corner (20 cm photo: blue glass roof)
+GF_ESP_CLIP = [(1056826.5, 6303874.0), (1056813.5, 6303838.0), (1056810.5, 6303826.0), (1056808.0, 6303818.0),
+               (1056806.0, 6303810.0), (1056814.0, 6303800.0), (1056818.0, 6303786.0), (1056824.0, 6303777.0),
+               (1056848.0, 6303775.0), (1056864.0, 6303781.0), (1056864.0, 6303822.0), (1056836.0, 6303874.0)]
+# The square in front of the hall (20 cm photo): darker slabs inside a
+# band of lighter taupe, turned to the avenue.
+GF_SQUARE = [(1056818.8, 6303804.9), (1056846.2, 6303811.1), (1056853.9, 6303790.2), (1056828.0, 6303781.9)]
+GF_SQUARE_FRAME = 3.6                # m, the lighter band round it (photo)
+GF_TAUPE, GF_TAUPE_IN = "#c5bcac", "#b3ad9f"   # the 20 cm photo's tones, scaled like SW_PALE to the cream round them
+# The avenue's east pavement, red brick (photo, Mapillary 2019-2025):
+# its kerb line and the esplanade wall's foot, north to south.
+GF_KERB = [(1056821.7, 6303888.2), (1056818.0, 6303878.1), (1056813.6, 6303859.8), (1056808.5, 6303842.8),
+           (1056802.6, 6303825.2), (1056796.9, 6303814.6), (1056792.4, 6303804.1), (1056788.7, 6303786.4),
+           (1056786.1, 6303776.7)]
+GF_WALLFOOT = [(1056828.0, 6303889.0), (1056826.5, 6303874.0), (1056813.5, 6303838.0), (1056810.5, 6303826.0),
+               (1056808.0, 6303818.0), (1056799.0, 6303808.5), (1056791.5, 6303787.0), (1056788.0, 6303776.5)]
+GF_WALL, GF_COPING, GF_RAIL = "#dcc4ab", "#e6ddcf", "#c2c6c8"
+GFE = None
+
+
+def gf_esp_setup(ways, mnt, fps):
+    """The esplanade (flat, at GF_ESP_Z), its square and the avenue's
+    pavement beside it, as polygons; the pavement's level along its kerb."""
+    global GFE
+    clip = Polygon(GF_ESP_CLIP).buffer(0)
+    # Where the LiDAR has the esplanade's level (trims the clip to it).
+    x0, y0, x1, y1 = clip.bounds
+    c0, c1 = int((x0 - X0) / RES), int((x1 - X0) / RES) + 1
+    r0, r1 = int((Y1 - y1) / RES), int((Y1 - y0) / RES) + 1
+    sub = mnt[r0:r1, c0:c1]
+    lvl = np.isfinite(sub) & (np.abs(sub - GF_ESP_Z) < 0.55)
+    lvl = ndimage.binary_closing(ndimage.binary_opening(lvl, iterations=2), iterations=4)
+    lvl = ndimage.binary_dilation(lvl, iterations=2)
+    on = cells_to_poly(lvl, X0 + c0 * RES, Y1 - r0 * RES, RES)
+    blds = unary_union([p for p in fps if p.intersects(clip)]) if fps else Polygon()
+    water, garden = [], []
+    for t, p_, closed in ways:
+        if not closed or len(p_) < 4:
+            continue
+        g = Polygon(p_).buffer(0)
+        if not g.intersects(clip):
+            continue
+        if t.get("natural") == "water" or t.get("leisure") == "swimming_pool":
+            water.append(g)
+        elif t.get("name") == "Jardin Japonais":
+            garden.append(g)
+    plat = clip.intersection(on).difference(blds.buffer(0.05)).difference(unary_union(water + garden).buffer(0.4))
+    plat = unary_union([q for q in to_polys(plat.buffer(0.3).buffer(-0.3)) if q.area > 40])
+    plat = plat.simplify(0.25)
+    sq = orient(Polygon(GF_SQUARE), 1.0)
+    frame = sq.buffer(GF_SQUARE_FRAME, join_style=2).intersection(plat)
+    inner = sq.intersection(plat)
+    # The pavement: between the kerb line and the wall's foot.
+    pave = Polygon(list(GF_KERB) + list(reversed(GF_WALLFOOT))).buffer(0)
+    roads = unary_union(_road_polys(ways)[0])
+    pave = pave.difference(roads).difference(blds).difference(plat)
+    pave = unary_union([q for q in to_polys(pave) if q.area > 4])
+    # Its level: the LiDAR just in from the kerb, every 2 m.
+    kerb = LineString(GF_KERB)
+    wall = LineString(GF_WALLFOOT)
+    ss = np.arange(0.0, kerb.length + 0.01, 2.0)
+    pts = [kerb.interpolate(s) for s in ss]
+    # (near the kerb: by the wall the LiDAR falls through grilles and a stair well)
+    mid = np.array([[0.82 * p.x + 0.18 * wall.interpolate(wall.project(p)).x,
+                     0.82 * p.y + 0.18 * wall.interpolate(wall.project(p)).y] for p in pts])
+    zr = Raster(mnt).sample(mid[:, 0], mid[:, 1])
+    zr = np.where(np.isfinite(zr), zr, np.nanmedian(zr))
+    # A straight fit, twice, the second without what lies off the first:
+    # a car park's ramp dips under the pavement by the steps and the
+    # crossings' corners, but the street climbs evenly (5.9 -> 6.2 m).
+    keep = np.ones(len(zr), bool)
+    for _ in range(3):
+        fit = np.polyfit(ss[keep], zr[keep], 1)
+        keep = np.abs(zr - np.polyval(fit, ss)) < 0.2
+    zr = np.polyval(fit, ss)
+    GFE = {"plat": plat, "frame": frame, "inner": inner, "pave": pave, "kerb": kerb, "ks": ss, "kz": zr}
+    return round(plat.area), round(pave.area)
+
+
+def gf_pave_z(x, y):
+    """The avenue pavement's level at (x, y): by its kerb's profile."""
+    x, y = np.atleast_1d(np.asarray(x, float)), np.atleast_1d(np.asarray(y, float))
+    kerb = GFE["kerb"]
+    s = np.array([kerb.project(Point(a, b)) for a, b in zip(x, y)])
+    return np.interp(s, GFE["ks"], GFE["kz"])
+
+
+def gf_ground(mnt):
+    """The 3 m ground grid: the esplanade flat; under its edges where the
+    ground outside is lower, down to that level (so no ramp shows in
+    front of the walls); the pavement at its own level."""
+    if GFE is None:
+        return mnt
+    out = mnt.copy()
+    P = GFE["plat"]
+    x0, y0, x1, y1 = P.buffer(12).bounds
+    c0, c1 = max(int((x0 - X0) / RES), 0), min(int((x1 - X0) / RES) + 1, mnt.shape[1])
+    r0, r1 = max(int((Y1 - y1) / RES), 0), min(int((Y1 - y0) / RES) + 1, mnt.shape[0])
+    rr, cc = np.mgrid[r0:r1, c0:c1]
+    cx, cy = cell_xy(rr, cc)
+    sub = out[r0:r1, c0:c1]
+    pv = contains_xy(GFE["pave"].buffer(0.6), cx, cy)
+    if pv.any():
+        sub[pv] = gf_pave_z(cx[pv], cy[pv]) - 0.05
+    k = contains_xy(P, cx, cy)
+    outside = np.where(k, 99.0, np.nan_to_num(sub, nan=99.0))
+    low = ndimage.minimum_filter(outside, size=13)
+    edge = k & (ndimage.distance_transform_edt(k) * RES < 3.6)
+    z = np.full(sub.shape, GF_ESP_Z - 0.05, np.float32)
+    drop = edge & (low < GF_ESP_Z - 0.6)
+    z[drop] = np.minimum(z[drop], low[drop] - 0.3)
+    sub[k] = z[k]
+    out[r0:r1, c0:c1] = sub
+    return out
+
+
+def gf_paint(poly):
+    """The ground map under the slabs: the paving's colours (the viewer
+    lays the stones; the map gives their shade)."""
+    if GFE is None:
+        return
+    for q in to_polys(GFE["pave"]):
+        poly(np.asarray(q.exterior.coords), SW_PAVING)
+    for q in to_polys(GFE["plat"]):
+        poly(np.asarray(q.exterior.coords), SW_PALE)
+    for g in (GFE["frame"], GFE["inner"]):
+        for q in to_polys(g):
+            poly(np.asarray(q.exterior.coords), PARK_GREY)
+
+
+def gf_esplanade(gm, m, ways, gz, stats):
+    """Slabs for the esplanade, its square and the pavement; the walls
+    where the esplanade stands over lower ground, with a coping and a
+    railing (left open at the steps)."""
+    if GFE is None:
+        return 0
+    plat, frame, inner = GFE["plat"], GFE["frame"], GFE["inner"]
+    n = _flat_slab(gm, plat.difference(frame), GF_ESP_Z + 0.06, style=SLAB)
+    n += _gf_col_slab(gm, frame.difference(inner), GF_ESP_Z + 0.065, GF_TAUPE)
+    n += _gf_col_slab(gm, inner, GF_ESP_Z + 0.07, GF_TAUPE_IN)
+    n += _flat_slab(gm, GFE["pave"], lambda x, y: gf_pave_z(x, y) + 0.07, style=PAVER)
+    # Walls: every metre of the esplanade's edge with lower ground 1.5 m out.
+    gzf = lambda x, y: ndimage.map_coordinates(gz, [np.atleast_1d((Y1 - np.asarray(y, float)) / GRID),
+                                                    np.atleast_1d((np.asarray(x, float) - X0) / GRID)], order=1, mode="nearest")
+    steps = unary_union([LineString(p_).buffer(1.2) for t, p_, c in ways
+                         if t.get("highway") == "steps" and len(p_) >= 2 and LineString(p_).intersects(plat.buffer(4))])
+    wall, cope = np.array(hexrgb(GF_WALL)), np.array(hexrgb(GF_COPING))
+    A_, B_ = [], []
+    L_wall = 0.0
+    for q in to_polys(plat):
+        ring = np.asarray(orient(q, 1.0).exterior.coords)
+        for a, b in zip(ring[:-1], ring[1:]):
+            L = float(np.hypot(*(b - a)))
+            if L < 0.05:
+                continue
+            k = max(1, int(math.ceil(L / 1.0)))
+            for j in range(k):
+                p0 = a + (b - a) * j / k
+                p1 = a + (b - a) * (j + 1) / k
+                mid = 0.5 * (p0 + p1)
+                u = (p1 - p0) / max(np.hypot(*(p1 - p0)), 1e-6)
+                nout = np.array([u[1], -u[0]])           # CCW ring: outward is to the right
+                o = mid + 1.5 * nout
+                if GFE["pave"].buffer(0.8).contains(Point(*o)):
+                    zo = float(gf_pave_z(o[0], o[1])[0])
+                else:
+                    zo = float(gzf(o[0], o[1])[0])
+                if zo > GF_ESP_Z - 0.6 or not plat.buffer(4).contains(Point(*o)):
+                    continue
+                Fw = Frame(m, p0, p1 - p0)
+                Ls = float(np.hypot(*(p1 - p0)))
+                # (+t is out of the face: the frame's t points right of p0->p1, outward)
+                Fw.quad((0.0, 0.0, zo - 0.4), (Ls, 0.0, zo - 0.4), (Ls, 0.0, GF_ESP_Z + 0.06),
+                        (0.0, 0.0, GF_ESP_Z + 0.06), wall, (0, 1, 0))
+                Fw.box(0.0, Ls, -0.30, 0.04, GF_ESP_Z + 0.06, GF_ESP_Z + 0.16, cope, top=True, sides="T")
+                L_wall += Ls
+                if not steps.contains(Point(*mid)):
+                    A_.append(Fw.xy(0.0, -0.13))
+                    B_.append(Fw.xy(Ls, -0.13))
+    rail = railing(m, np.array(A_), np.array(B_), GF_ESP_Z + 0.16, GF_RAIL, h=1.0) if A_ else 0.0
+    stats["gf_esplanade"] = {"m2": round(plat.area), "square_m2": round(frame.area), "pavement_m2": round(GFE["pave"].area),
+                             "wall_m": round(L_wall), "rail_m": round(rail)}
+    return n
+
+
+def _gf_col_slab(gm, poly, z, hexcol):
+    """A flat slab drawn by the viewer's paved-path style (40 cm stones in
+    the vertex colour; the map under it is plain grey for the shade)."""
+    n = 0
+    for q in to_polys(poly):
+        if q.area < 0.5:
+            continue
+        for q2 in to_polys(set_precision(q.simplify(0.03), 0.01)):
+            tr = triangulate(orient(q2, 1.0), area=6)
+            if tr is None:
+                continue
+            v, tri = tr
+            P = enu_fast(v[:, 0], v[:, 1], np.full(len(v), float(z)))
+            uv = np.column_stack([(v[:, 0] - X0) / (X1 - X0), (Y1 - v[:, 1]) / (Y1 - Y0)])
+            gm.add(P, [0.0, 0.0, 1.0], list(hexrgb(hexcol)), GROUND, uv=uv, idx=tri, style=PARK_PAVED)
+            n += 1
+    return n
 
 
 # -------------------------------------------------------------- Mareterra ----
@@ -23629,8 +23867,9 @@ def main():
     canopy = ((chm > 2.5) & ~bgrow).astype(np.float32)
     canopy = ndimage.zoom(canopy, 0.5, order=1)
     print("Fontvieille podiums…", podium_setup(ways, mnt_f))
-    gm, gz = ground_mesh(kj_ground(mcb_ground(jg_ground(larvotto_ground(peche_ground(qant_ground(yc_ground(esp_ground(solarium_ground(wq_ground(
-        heliport_ground(podium_ground(milano_mnt(mnt_ground))))))))))))), sea)
+    print("Grimaldi Forum esplanade…", gf_esp_setup(ways, mnt_f, fps), "m2 of esplanade and pavement")
+    gm, gz = ground_mesh(gf_ground(kj_ground(mcb_ground(jg_ground(larvotto_ground(peche_ground(qant_ground(yc_ground(esp_ground(solarium_ground(wq_ground(
+        heliport_ground(podium_ground(milano_mnt(mnt_ground)))))))))))))), sea)
     print("podium walls…", podium_walls(gm, bm, stats), "m")
     print("heliport…", heliport(gm, bm, ortho_hi, stats), "triangles of apron and paint")
     print("west quays…", wq_build(gm, bm, sea, stats), "m of quay wall")
@@ -23679,6 +23918,7 @@ def main():
           {k: v for k, v in stats.items() if k.startswith("esp_")})
     print("La Condamine…", condamine(gm, bm, tm, ways, pts, mns, mnt_f, ortho, gz, fps, stats), "orange trees")
     print("Larvotto…", larvotto(gm, bm, tm, stats), "parasols,", (stats.get("larvotto") or {}).get("boulders"), "armour blocks")
+    print("Grimaldi Forum esplanade…", gf_esplanade(gm, bm, ways, gz, stats), "slab pieces,", stats.get("gf_esplanade"))
     gz_fn = lambda x, y: ndimage.map_coordinates(gz, [(Y1 - np.asarray(y, float)) / GRID, (np.asarray(x, float) - X0) / GRID],
                                                  order=1, mode="nearest")
     print("Japanese Garden…", jardin_japonais(gm, bm, tm, mns, mnt_f, gz_fn, ways, stats), {k: v for k, v in stats.items() if k.startswith("jg_")})

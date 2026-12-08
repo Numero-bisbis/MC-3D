@@ -857,7 +857,7 @@
    ]
   ]
  ],
- "triangles": 6205254,
+ "triangles": 6208239,
  "tunnel": true,
  "drive": {
   "file": "monte-carlo-drive.png",
@@ -883,17 +883,17 @@
    ]
   ]
  },
- "buildings": 1002,
+ "buildings": 1001,
  "dropped": 7,
  "rooftop": 107,
  "roof_plants": 107,
- "levels": 1005,
+ "levels": 1004,
  "towers": 8,
  "trees": 7107,
  "yachts": 954,
  "real_floors": 273,
  "styles": [
-  330,
+  329,
   81,
   7,
   172,
@@ -1088,7 +1088,7 @@
  "west_quay_wall_m": 3419,
  "tunnel_portals": 47,
  "road_m": 119425,
- "kerb_m": 99818,
+ "kerb_m": 99817,
  "lamps": 2726,
  "spectators": 5470,
  "sidewalk_m2": 56769,
@@ -1210,6 +1210,13 @@
   "boulders": 685,
   "buoys": 98
  },
+ "gf_esplanade": {
+  "m2": 2291,
+  "square_m2": 1054,
+  "pavement_m2": 719,
+  "wall_m": 241,
+  "rail_m": 225
+ },
  "jg_water_m2": 833,
  "jg_bank_rocks": 114,
  "jg_pebbles_m2": 178,
@@ -1260,7 +1267,7 @@
   "harbour": 67244,
   "photo roofs": 0
  },
- "roof_kit": 3266,
+ "roof_kit": 3272,
  "roof_texels_per_m": 3.88,
  "sources": [
   "IGN LiDAR HD MNT/MNS (Etalab 2.0)",
