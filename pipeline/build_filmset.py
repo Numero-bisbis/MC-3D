@@ -1300,6 +1300,18 @@ def paint_ground(ways, mnt, sea, bmask, canopy, ortho, shadow=None, roofs=None):
             poly(pts, "#8c5b50")
     for q in to_polys(palais_pattern()):
         poly(np.asarray(q.exterior.coords), "#a19f9a")
+    if ROCHER_LANES is not None:
+        # Le Rocher's lanes in their brick red, over the photo's green and
+        # the footway lines (the viewer lays the bricks and grey squares).
+        for key_, col_ in (("brick", ROCHER_LANE_BRICK), ("asphalt", ROCHER_PATH)):
+            mk_ = Image.new("L", img.size, 0)
+            dm_ = ImageDraw.Draw(mk_)
+            for q in to_polys(ROCHER_LANES[key_]):
+                dm_.polygon(xy(np.asarray(q.exterior.coords)), fill=255)
+                for h in q.interiors:
+                    dm_.polygon(xy(np.asarray(h.coords)), fill=0)
+            img.paste(tuple(hexrgb(col_)), (0, 0) + img.size, mk_)
+        d = ImageDraw.Draw(img)
     if RAMPE is not None:
         # The Rampe Major's bed: grey stone a little wider than the ribbon.
         for q in to_polys(RAMPE["line"].buffer(RAMPE_W / 2 + 0.5, cap_style=2, join_style=2, mitre_limit=2.0)):
@@ -6527,14 +6539,17 @@ def sidewalks_setup(ways, mnt, sea, feats):
         islands = unary_union([q for q in to_polys(islands) if q.area > 4 and q.buffer(0.3).intersects(walk)])
         print(f"side street corners paved: {islands.area:.0f} m2")
     if CONDA is not None:
-        # La Condamine is paved in pale limestone slabs, kerbside and on its
-        # squares alike: in the 20 cm photo every sunlit patch of ground
-        # there is pale, the only red being Square Gastaud and the roofs'
-        # lean (Mapillary 2019-2025 agree). Brick red there smeared whole
-        # blocks, Rue Princesse Caroline's end at Boulevard Albert 1er first.
-        # (Not the harbour side of Boulevard Albert 1er: the walk under the
-        # pines there is red-brown asphalt.)
-        pale_zone = pale_zone.union(CONDA["zone"].difference(conda_harbour_side(ways)))
+        # La Condamine's pedestrian streets and squares are pale limestone
+        # slabs (Rue Princesse Caroline to its end at Boulevard Albert 1er,
+        # Rue Louis Notari, Rue de Millo; Allée Lazare Sauvaigo and Place
+        # des Bougainvilliers in cream slabs with grey bands), but the
+        # pavements along its roads are Monaco's red brick, often with a
+        # band of white diamonds (Mapillary 2018-2021: Boulevard Charles
+        # III, Rue Suffren Reymond, Rue Princesse Antoinette, Boulevard
+        # Rainier III, Boulevard Albert 1er). The whole district was first
+        # made pale from the 20 cm photo, whose sunlit pavements are mostly
+        # hidden by the roofs' lean.
+        pale_zone = pale_zone.union(conda_pale_zone(ways))
     return {"poly": walk, "pale": walk.intersection(pale_zone), "zw": zfn, "walls": walls, "steps": kerbs,
             "islands": islands, "roads": roads.buffer(0.3)}
 
@@ -12590,6 +12605,7 @@ def rocher_streets(gm, ways, mnt, gz, fps, stats):
     carriage = unary_union([q for q in rp if q.intersects(ROCHER_ZONE)] or [Polygon()])
     keep_off = [Frame(None, PALACE_O, PALACE_U).poly(-60.0, 90.0, 0.5, 70.0)]
     sett_lines, road_lines, squares, palais_sq = [], [], [], []
+    paved_lines, asphalt_lines = [], []
     for t, p_, closed in ways:
         hw = t.get("highway")
         k = t.get("leisure") or t.get("landuse") or t.get("natural")
@@ -12606,15 +12622,32 @@ def rocher_streets(gm, ways, mnt, gz, fps, stats):
             continue
         if closed and hw == "pedestrian" and t.get("name") != "Place du Palais":
             squares.append(Polygon(p_).buffer(0))
-        elif hw in ("footway", "pedestrian") or rocher_paved(t, p_):
+        elif hw in ("footway", "pedestrian") and t.get("surface") == "asphalt":
+            asphalt_lines.append(ln)    # the paths along the cliff tops and round the Palace
+        elif hw in ("footway", "pedestrian"):
             sett_lines.append(ln)
+        elif rocher_paved(t, p_):
+            # (Place de la Mairie, Rue Princesse Marie de Lorraine: a
+            # carriageway of grey and mauve porphyry setts, Mapillary 2019)
+            paved_lines.append(ln)
         elif hw in ("residential", "service", "living_street"):
             road_lines.append(ln)
     off = unary_union(keep_off).union(blds)
     # OSM's lanes run a few metres off BD TOPO's blocks here (some inside
     # them): a wide buffer, cut to the blocks, finds the real 3 m lanes.
+    # (only between the houses of the old town: the same footways out on
+    # the wooded slopes, the cliff tops and by the roads are narrow paths)
+    town = blds.buffer(ROCHER_TOWN_CLOSE, join_style=2).buffer(-ROCHER_TOWN_CLOSE, join_style=2)
+    squares = [q for q in squares if q.intersection(town.buffer(3.0)).area > 0.5 * q.area]
     sett = unary_union([ln.buffer(ROCHER_SETT_W, cap_style=1) for ln in sett_lines] + squares)
-    sett = sett.intersection(ROCHER_ZONE).difference(off).difference(carriage.buffer(0.05))
+    sett = sett.intersection(ROCHER_ZONE).intersection(town.union(unary_union(squares or [Polygon()])))
+    sett = sett.difference(off).difference(carriage.buffer(0.05))
+    sett = unary_union([q for q in to_polys(sett) if q.area > 6.0] or [Polygon()])
+    asphalt_lines = asphalt_lines + [ln for ln in sett_lines if not ln.difference(town.buffer(1.0)).is_empty]
+    porph = unary_union([ln.buffer(ROCHER_SETT_W, cap_style=1) for ln in paved_lines] or [Polygon()])
+    porph = porph.intersection(ROCHER_ZONE).difference(off).difference(carriage.buffer(0.05)).difference(sett)
+    asph = unary_union([ln.buffer(ROCHER_PATH_W / 2, cap_style=1) for ln in asphalt_lines] or [Polygon()])
+    asph = asph.intersection(ROCHER_ZONE).difference(off).difference(carriage.buffer(0.05)).difference(sett).difference(porph)
     side = unary_union([ln.buffer(8.0, cap_style=2) for ln in road_lines]).intersection(ROCHER_ZONE)
     side = side.intersection(blds.buffer(ROCHER_PAVE_W)).difference(off).difference(carriage).difference(sett)
     gardens = unary_union(keep_off[1:] or [Polygon()])
@@ -12631,9 +12664,88 @@ def rocher_streets(gm, ways, mnt, gz, fps, stats):
         return np.column_stack([d @ Fp.u, d @ Fp.v])
     stats["palais_sq_m2"] = round(_slab(gm, sq.difference(grey), mntR, gz, PALAIS_BRICK, lift=0.09, uv2f=palais_grid))
     stats["palais_grey_m2"] = round(_slab(gm, grey, mntR, gz, SETT, lift=0.09))
-    stats["rocher_sett_m2"] = round(_slab(gm, sett, mntR, gz, SETT, lift=0.09))
+    # The lanes and little squares of the old town are red brick, laid
+    # across the lane with small squares of grey stone set in it, and a
+    # strip of grey stone along the house fronts (Mapillary 2019: Rue
+    # Basse, Rue des Fours, Rue de l'Église, Place Saint-Nicolas): not the
+    # grey setts first laid here. Each lane's brick runs square to it, so
+    # the area is shared out between straight pieces of the lanes' lines
+    # (the nearest wins) and the squares; TEXCOORD_1 = 1000 + metres along
+    # the piece, metres across it (the viewer's lane brick, style 12).
+    global ROCHER_LANES
+    edge = sett.intersection(blds.buffer(ROCHER_LANE_EDGE))
+    lane = sett.difference(edge)
+    n_ = 0.0
+    for g_, o_, u_ in rocher_lane_pieces(lane, sett_lines, squares):
+        def lane_uv(x, y, o_=o_, u_=u_):
+            dx, dy = np.asarray(x, float) - o_[0], np.asarray(y, float) - o_[1]
+            return np.column_stack([1000.0 + dx * u_[0] + dy * u_[1], -dx * u_[1] + dy * u_[0]])
+        n_ += _slab(gm, g_, mntR, gz, SETT, lift=0.09, uv2f=lane_uv)
+    ROCHER_LANES = {"brick": sett, "asphalt": asph}
+    stats["rocher_lane_brick_m2"] = round(n_)
+    stats["rocher_sett_m2"] = round(_slab(gm, edge, mntR, gz, SETT, lift=0.095) + _slab(gm, porph, mntR, gz, SETT, lift=0.09))
+    stats["rocher_path_m2"] = round(_slab(gm, asph, mntR, gz, None, lift=0.08))
     stats["rocher_brick_m2"] = round(_slab(gm, side, mntR, gz, PAVER, lift=0.14))
-    return stats["rocher_sett_m2"]
+    return stats["rocher_lane_brick_m2"]
+
+
+ROCHER_LANE_EDGE = 0.35               # m of grey stone along the house fronts
+ROCHER_LANE_BRICK = "#ad5c4a"         # = the viewer's lane brick (the map gives only shade)
+ROCHER_LANES = None                   # {"brick", "asphalt"}: the lanes' and paths' paved areas (paint_ground)
+ROCHER_TOWN_CLOSE = 6.0              # m: closing the old town's blocks finds its lanes (up to 12 m wide)
+ROCHER_PATH_W = 2.6                   # m, the asphalt paths (their buffer: not the lanes' 7 m)
+ROCHER_PATH = "#8a847c"               # their asphalt, a warm grey
+
+
+def rocher_lane_pieces(area, lines, squares, chunk=22.0):
+    """Share `area` out between straight pieces of the lanes (about
+    `chunk` m of each line, the nearest piece wins) and the squares:
+    [(polygon, origin, unit vector along)]."""
+    from shapely.ops import substring
+    out = []
+    rest = area
+    for sq in squares:
+        g = rest.intersection(sq.buffer(1.0))
+        if g.area < 1.0:
+            continue
+        rr = np.asarray(sq.minimum_rotated_rectangle.exterior.coords)
+        e = max((rr[i + 1] - rr[i] for i in range(2)), key=lambda v: np.hypot(*v))
+        out.append((g, np.array(sq.centroid.coords[0]), e / max(np.hypot(*e), 1e-6)))
+        rest = rest.difference(g)
+    chunks = []
+    for ln in lines:
+        L = ln.length
+        k = max(1, int(round(L / chunk)))
+        for j in range(k):
+            seg = substring(ln, L * j / k, L * (j + 1) / k)
+            c = np.asarray(seg.coords)
+            u = c[-1] - c[0]
+            if np.hypot(*u) < 0.5:
+                continue
+            chunks.append((seg, c[0], u / np.hypot(*u)))
+    if not chunks or rest.is_empty:
+        return out
+    pts, lab, seen = [], [], set()
+    for i, (seg, _, _) in enumerate(chunks):
+        for s in np.arange(0.25, seg.length, 1.0):
+            p = seg.interpolate(s)
+            key = (round(p.x, 2), round(p.y, 2))
+            if key in seen:
+                continue
+            seen.add(key)
+            pts.append(key)
+            lab.append(i)
+    if len(pts) < 2:
+        return out
+    vor = shapely.voronoi_polygons(shapely.multipoints(pts), extend_to=rest.envelope.buffer(100.0), ordered=True)
+    cells = {}
+    for c, i in zip(vor.geoms, lab):
+        cells.setdefault(i, []).append(c)
+    for i, cs in cells.items():
+        g = rest.intersection(unary_union(cs))
+        if g.area >= 0.5:
+            out.append((g, chunks[i][1], chunks[i][2]))
+    return out
 
 
 # ------------------------------------------------ Ruelle Sainte-Barbe ----
@@ -15902,6 +16014,7 @@ def rocher_ramparts(m, ways, pts, mnt, stats):
     return round(n_m)
 
 
+ROCHER_TOWN_CLOSE = 6.0              # m: closing the old town's blocks finds its lanes (up to 12 m wide)
 ROCHER_PATH_W = 2.6                     # m: the gardens' paths (20 cm photo: 2.5-3 m between the beds)
 ROCHER_GARDEN_PATHS = None              # their outlines (rocher_gardens_setup)
 
@@ -16570,6 +16683,30 @@ def conda_harbour_side(ways):
     return Polygon(np.vstack([c, c[::-1] + (400.0, 0.0)])).buffer(0)
 
 
+def conda_squares(ways):
+    """La Condamine's paved squares (OSM pedestrian areas and place=square,
+    not Place d'Armes, Square Gastaud or the harbour side)."""
+    if CONDA is None:
+        return Polygon()
+    hs = conda_harbour_side(ways)
+    out = []
+    for t, p, c in ways:
+        if c and len(p) > 3 and (t.get("highway") == "pedestrian" and t.get("area") == "yes" or t.get("place") == "square") \
+                and t.get("name") not in (ARMES_NAME, "Place du Palais", GASTAUD_NAME):
+            g = Polygon(p).buffer(0)
+            if g.intersects(CONDA["zone"].buffer(60.0)) and not g.intersects(hs) and not g.intersects(ROCHER_ZONE):
+                out.append(g)
+    return unary_union(out or [Polygon()])
+
+
+def conda_pale_zone(ways):
+    """Where La Condamine is paved in pale stone: round its pedestrian
+    streets and on its paved squares (see sidewalks_setup)."""
+    if CONDA is None:
+        return Polygon()
+    return unary_union([CONDA["ped_poly"].buffer(3.0), conda_squares(ways).buffer(2.0)])
+
+
 def condamine_setup(ways):
     """The park and the pedestrian streets (their outline before the
     buildings are cut out), for the pavements to leave alone."""
@@ -16676,6 +16813,14 @@ def condamine(gm, m, tm, ways, pts, mns, mnt, ortho, gz, fps, stats):
     if CONDA["park"] is not None:
         ped = ped.difference(CONDA["park"])
     stats["conda_ped_m2"] = round(_slab(gm, ped, mntR, gz, SLAB))
+    # Its paved squares and esplanades (Allée Lazare Sauvaigo over the old
+    # railway, Place des Bougainvilliers): cream slabs, where the
+    # pavements along the streets have not already laid them; left to the
+    # map they showed its grey and the LiDAR's blots.
+    sq_ = conda_squares(ways).difference(blds.buffer(0.05)).difference(roads).difference(ped)
+    if SW is not None:
+        sq_ = sq_.difference(SW["poly"].buffer(0.05))
+    stats["conda_squares_m2"] = round(_slab(gm, sq_, mntR, gz, SLAB))
     sett = unary_union([ln.buffer(0.9, cap_style=2) for t, ln in CONDA["ped"]
                         if t.get("name") != CAROLINE] or [Polygon()]).intersection(ped.buffer(-1.5))
     stats["conda_sett_m2"] = round(_slab(gm, sett, mntR, gz, None, lift=0.1))
@@ -23902,7 +24047,7 @@ def main():
           stats.get("rampart_cannons"), "cannons")
     print("Le Rocher gardens…", rocher_gardens(gm, bm, ways, pts, mnt_f, gz, stats), "benches,",
           stats.get("rocher_garden_path_m2"), "m2 of paths")
-    print("Le Rocher streets…", rocher_streets(gm, ways, mnt_f, gz, fps, stats), "m2 of setts,",
+    print("Le Rocher streets…", rocher_streets(gm, ways, mnt_f, gz, fps, stats), "m2 of brick lanes,",
           stats.get("rocher_brick_m2"), "m2 of brick pavement")
     print("Ruelle Sainte-Barbe…", sainte_barbe(gm, bm, mnt_barbe, stats), "steps,", stats.get("barbe_wall_m"),
           "m of wall over the cove")

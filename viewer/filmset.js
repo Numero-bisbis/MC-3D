@@ -382,6 +382,42 @@
               material.roughness = 0.8;
             }
             material.diffuse = col * shade;
+          } else if (a255 > 11.5 && a255 < 12.5 && fsInput.attributes.texCoord_1.x > 500.0) {
+            // Le Rocher's lanes (style 12 with texCoord_1 = 1000 + metres
+            // along the lane, metres across it): red brick laid across the
+            // lane in running bond, small squares of grey stone set in it
+            // on a staggered grid (street photos 2019: Rue Basse, Rue des
+            // Fours, Rue de l'Église). The map gives the shade.
+            vec2 g = vec2(fsInput.attributes.texCoord_1.x - 1000.0, fsInput.attributes.texCoord_1.y);
+            float px = length(fwidth(g));
+            vec3 ref = czm_srgbToLinear(vec3(0.68, 0.36, 0.29));
+            float shade = clamp(dot(mapC, vec3(0.3, 0.59, 0.11)) / dot(ref, vec3(0.3, 0.59, 0.11)), 0.4, 1.1);
+            // Bricks 21 x 10.5 cm, the long side across the lane.
+            vec2 q = vec2(g.y / 0.21, g.x / 0.105);
+            q.x += 0.5 * step(0.5, fract(q.y * 0.5));
+            vec2 cell = floor(q), f = fract(q);
+            vec2 aa = max(fwidth(q) * 1.2, vec2(0.001));
+            float face = box(f, vec2(0.03, 0.07), vec2(0.97, 0.93), aa);
+            float h = hash12(cell);
+            vec3 col = ref * mix(0.82, 1.12, h);
+            col = mix(col, ref * vec3(0.86, 0.9, 0.98), step(0.9, hash12(cell + 7.3)) * 0.6);
+            col = mix(ref * vec3(0.6, 0.58, 0.58), col, face);
+            // Grey stone squares, 30 cm, every 1.47 m along and 1.26 m
+            // across, every other row shifted by half.
+            vec2 sg = vec2(g.x / 1.47, g.y / 1.26);
+            sg.y += 0.5 * mod(floor(sg.x), 2.0);
+            vec2 sf = abs(fract(sg) - 0.5) * vec2(1.47, 1.26);
+            vec2 saa = vec2(max(px * 1.2, 0.006));
+            float sq = (1.0 - smoothstep(0.15 - saa.x, 0.15 + saa.x, sf.x)) * (1.0 - smoothstep(0.15 - saa.y, 0.15 + saa.y, sf.y));
+            vec3 stone = czm_srgbToLinear(vec3(0.47, 0.47, 0.49)) * mix(0.88, 1.08, hash12(floor(sg) + 4.2));
+            float sedge = (1.0 - smoothstep(0.13 - saa.x, 0.13, sf.x)) * (1.0 - smoothstep(0.13 - saa.y, 0.13, sf.y));
+            col = mix(col, mix(stone * 0.7, stone, sedge), sq);
+            // Far away the pattern turns into its own average.
+            float near = 1.0 - smoothstep(0.025, 0.07, px);
+            col = mix(ref * 0.93, col, near);
+            col *= mix(0.9, 1.05, vnoise(g * 0.45)) * mix(0.96, 1.03, vnoise(g * 2.2));
+            material.diffuse = col * shade;
+            material.roughness = 0.85;
           } else if (a255 > 8.5) {
             // Pavements along the circuit (style 9 red brick pavers, 10
             // pale stone slabs): laid brick by brick in world metres, so
