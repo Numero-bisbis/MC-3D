@@ -1415,44 +1415,157 @@
     return [enu.x, -enu.y];
   }
   const tileDist = (t, [fx, fz]) => (t.file.endsWith("base.glb") ? -1 : Math.hypot(t.c[0] - fx, t.c[2] - fz));
-  async function loadTiles() {
-    // Each next tile is the nearest one left to where the camera looks at
-    // that moment, so flying elsewhere mid-load brings that area in first.
-    const left = meta.tiles.slice();
-    const total = left.length;
-    let done = 0;
-    // The tiles close by (or the first few) are enough to show the set;
-    // the rest keep streaming in behind it.
-    const here = lookAt();
-    const firstN = Math.min(total, Math.max(6, left.filter((t) => tileDist(t, here) < 500).length));
-    let firstResolve;
-    const first = new Promise((r) => { firstResolve = r; });
-    const worker = async () => {
-      while (left.length) {
-        const at = lookAt();
-        let best = 0;
-        for (let i = 1; i < left.length; i++) if (tileDist(left[i], at) < tileDist(left[best], at)) best = i;
-        const t = left.splice(best, 1)[0];
-        try {
-          const m = await Cesium.Model.fromGltfAsync(modelOpts(`filmset/${t.file}`));
-          group.add(m);
-          await whenReady(m);
-          if (night > 0.5 && m.imageBasedLighting) m.imageBasedLighting.imageBasedLightingFactor = new Cesium.Cartesian2(0.25, 0.25);
-        } catch (e) {
-          console.error("film set tile failed", t.file, e);
-        }
-        done++;
-        if (done < firstN && !loadingEl.hidden) {
-          loadingEl.lastChild.textContent = `Building the film set… ${Math.round((100 * done) / firstN)}%`;
-        }
-        if (done >= firstN) firstResolve();
+
+  // ---- Levels of detail ------------------------------------------------
+  // Each tile comes in three versions (pipeline/split_filmset.mjs): full,
+  // lod1 (within 0.6 m of it, ~1/8 of the triangles) and lod2 (within
+  // 2.5 m, ~1/25). The coarsest copy of every tile loads first, so the
+  // whole set is there in a few seconds with no holes; then each tile is
+  // swapped for the finest version it needs, judged like 3D Tiles do: how
+  // many pixels its error would cover on screen from where the camera is.
+  // Nearby tiles on screen get sharpened first, far ones stay light, and
+  // full tiles far behind the camera are dropped again so memory stays
+  // bounded (phones). Before this the whole set (6.2 M triangles, drawn
+  // again in each shadow pass) was drawn at full detail from every
+  // distance: the main cause of stutter while moving.
+  const LOD_SSE = MOBILE ? 3 : 2;          // pixels of error allowed
+  const KEEP_FULL = MOBILE ? 10 : 28;      // full tiles kept in memory
+  const KEEP_LOD1 = MOBILE ? 30 : 1000;
+  const PARALLEL = MOBILE ? 4 : 6;
+  const lod = { tiles: [], active: 0, queue: null, firstDone: null, stats: { loaded: 0 } };
+  const noLod = new URLSearchParams(location.search).has("nolod");
+
+  function buildLodTiles() {
+    const F = frame();
+    lod.tiles = meta.tiles.map((t) => {
+      const local = new Cesium.Cartesian3(t.c[0], -t.c[2], t.c[1]);   // east, north, up
+      const centre = Cesium.Matrix4.multiplyByPoint(F, local, new Cesium.Cartesian3());
+      // Level 0 = full; higher = coarser. err in metres.
+      const levels = [{ file: t.file, err: 0 }].concat(noLod ? [] : (t.lods || []).map((l) => ({ file: l.file, err: l.err })));
+      return { t, sphere: new Cesium.BoundingSphere(centre, t.r), levels, models: [], loading: [], shown: -1, want: levels.length - 1, usedAt: 0, base: !t.lods };
+    });
+  }
+
+  // Pixels on screen per metre at a distance.
+  function pxPerMetre(d) {
+    const fr = viewer.camera.frustum;
+    const fovy = fr.fovy || Cesium.Math.toRadians(60);
+    return scene.canvas.clientHeight / (2 * Math.tan(fovy / 2) * Math.max(d, 1));
+  }
+  const forceLevel = new URLSearchParams(location.search).get("lodlevel");   // for checks
+  function wantedLevel(L, camPos) {
+    if (noLod || L.base) return 0;
+    if (forceLevel !== null) return Math.min(+forceLevel, L.levels.length - 1);
+    const d = Math.max(1, Cesium.Cartesian3.distance(camPos, L.sphere.center) - L.sphere.radius);
+    const k = pxPerMetre(d);
+    for (let i = L.levels.length - 1; i > 0; i--) if (L.levels[i].err * k <= LOD_SSE) return i;
+    return 0;
+  }
+
+  function loadLevel(L, i) {
+    if (L.models[i] || L.loading[i]) return L.loading[i];
+    lod.active++;
+    L.loading[i] = (async () => {
+      try {
+        const m = await Cesium.Model.fromGltfAsync({ ...modelOpts(`filmset/${L.levels[i].file}`), show: false });
+        group.add(m);
+        await whenReady(m);
+        if (night > 0.5 && m.imageBasedLighting) m.imageBasedLighting.imageBasedLightingFactor = new Cesium.Cartesian2(0.25, 0.25);
+        L.models[i] = m;
+        lod.stats.loaded++;
+      } catch (e) {
+        console.error("film set tile failed", L.levels[i].file, e);
+        L.levels[i].failed = true;
+      } finally {
+        L.loading[i] = null;
+        lod.active--;
+        scene.requestRender();
       }
-    };
-    // A few at a time: enough to keep the connection busy, few enough
-    // that the nearest tiles arrive first.
-    const all = Promise.all([worker(), worker(), worker(), worker()]).then(() => firstResolve());
+    })();
+    return L.loading[i];
+  }
+
+  // Show the wanted level if it is in, else the nearest one that is (finer
+  // first, so a tile never gets blurrier while its sharper copy loads).
+  function pickShown(L) {
+    let s = -1;
+    for (let i = L.want; i >= 0 && s < 0; i--) if (L.models[i]) s = i;
+    for (let i = L.want + 1; i < L.levels.length && s < 0; i++) if (L.models[i]) s = i;
+    if (s !== L.shown) {
+      L.models.forEach((m, i) => { if (m) m.show = i === s; });
+      L.shown = s;
+    }
+  }
+
+  function unloadLevel(L, i) {
+    const m = L.models[i];
+    if (!m) return;
+    L.models[i] = null;
+    if (L.shown === i) L.shown = -1;
+    group.remove(m);   // destroys it
+  }
+
+  const camScratch = new Cesium.Cartesian3();
+  let lastUpdate = 0;
+  function updateLod(force) {
+    if (!lod.tiles.length || !active) return;
+    const now = performance.now();
+    if (!force && now - lastUpdate < 120) return;
+    lastUpdate = now;
+    const cam = viewer.camera;
+    const camPos = Cesium.Cartesian3.clone(cam.positionWC, camScratch);
+    const cull = cam.frustum.computeCullingVolume(cam.positionWC, cam.directionWC, cam.upWC);
+    const todo = [];
+    for (const L of lod.tiles) {
+      L.visible = cull.computeVisibility(L.sphere) !== Cesium.Intersect.OUTSIDE;
+      L.dist = Cesium.Cartesian3.distance(camPos, L.sphere.center) - L.sphere.radius;
+      // Off screen: no need for more than lod1 (it still casts shadows
+      // into the view, and turning round then is not a blur of boxes).
+      L.want = wantedLevel(L, camPos);
+      if (!L.visible && !L.base) L.want = Math.max(L.want, Math.min(1, L.levels.length - 1));
+      if (L.models[L.want]) L.usedAt = now;
+      pickShown(L);
+      if (L.shown === L.want) L.usedAt = now;
+      // Coarsest copy always first, then the wanted one.
+      const coarsest = L.levels.length - 1;
+      if (!L.models[coarsest] && !L.levels[coarsest].failed) todo.push({ L, i: coarsest, pri: -1e9 + L.dist });
+      else if (!L.models[L.want] && !L.levels[L.want].failed) todo.push({ L, i: L.want, pri: (L.visible ? 0 : 1e6) + L.dist });
+    }
+    todo.sort((a, b) => a.pri - b.pri);
+    for (const { L, i } of todo) {
+      if (lod.active >= PARALLEL) break;
+      if (!L.loading[i]) loadLevel(L, i);
+    }
+    // Memory: keep a bounded number of full / lod1 tiles, dropping the
+    // ones that have been unneeded the longest.
+    for (const [lvl, cap] of [[0, KEEP_FULL], [1, KEEP_LOD1]]) {
+      const held = lod.tiles.filter((L) => !L.base && L.models[lvl] && L.levels.length > lvl + 1);
+      if (held.length <= cap) continue;
+      held.filter((L) => L.want !== lvl && L.shown !== lvl)
+        .sort((a, b) => b.dist - a.dist)
+        .slice(0, held.length - cap)
+        .forEach((L) => unloadLevel(L, lvl));
+    }
+    if (lod.firstDone && lod.tiles.every((L) => L.shown >= 0 || L.levels.every((l) => l.failed))) {
+      lod.firstDone();
+      lod.firstDone = null;
+    }
+  }
+  scene.preRender.addEventListener(() => updateLod(false));
+
+  async function loadTiles() {
+    buildLodTiles();
+    const first = new Promise((r) => { lod.firstDone = r; });
+    // Progress for the opening: how many tiles have a copy to show.
+    const tick = setInterval(() => {
+      if (!lod.firstDone) return clearInterval(tick);
+      updateLod(true);
+      const n = lod.tiles.filter((L) => L.shown >= 0).length;
+      if (!loadingEl.hidden) loadingEl.lastChild.textContent = `Building the film set… ${Math.round((100 * n) / lod.tiles.length)}%`;
+    }, 200);
     await first;
-    return { all };
+    clearInterval(tick);
+    return {};
   }
 
   async function load() {
@@ -1546,6 +1659,11 @@
       saved.minZoom = scene.screenSpaceCameraController.minimumZoomDistance;
       saved.fog = scene.fog.density;
       saved.depth = scene.globe.depthTestAgainstTerrain;
+      // Around the set the globe only shows France and the sea, mostly
+      // under haze: coarser map tiles there mean far fewer downloads
+      // competing with the set's own tiles while you move.
+      saved.globeSse = scene.globe.maximumScreenSpaceError;
+      scene.globe.maximumScreenSpaceError = MOBILE ? 6 : 4;
       // The sea plane spreads past the set; hills around it must hide it.
       scene.globe.depthTestAgainstTerrain = true;
       // Early-morning sun from the sea (08:15 in June): long soft shadows
@@ -1605,6 +1723,7 @@
         scene.screenSpaceCameraController.minimumZoomDistance = saved.minZoom;
         scene.fog.density = saved.fog;
         scene.globe.depthTestAgainstTerrain = saved.depth;
+        scene.globe.maximumScreenSpaceError = saved.globeSse;
       }
       M.hideOpenData(false);
     }
@@ -1697,7 +1816,15 @@
   row.parentElement.insertBefore(nightRow, row.nextSibling);
   nightBtn.onclick = () => setNight(!(night > 0.5));
 
-  M.filmset = { setFilm, isOn: () => active, getModel: () => model, setNight, isNight: () => night > 0.5 };
+  M.filmset = {
+    setFilm, isOn: () => active, getModel: () => model, setNight, isNight: () => night > 0.5,
+    // For checks: loads in flight, and how many tiles show each level.
+    lodState: () => ({
+      active: lod.active,
+      shown: lod.tiles.reduce((a, L) => { a[L.shown] = (a[L.shown] || 0) + 1; return a; }, {}),
+      tris: lod.tiles.reduce((a, L) => a + (L.shown < 0 ? 0 : L.shown === 0 ? L.t.tris : L.t.lods[L.shown - 1].tris), 0),
+    }),
+  };
 
   if (new URLSearchParams(location.search).get("night") === "1") setNight(true);
   if (new URLSearchParams(location.search).get("mode") === "film") {
