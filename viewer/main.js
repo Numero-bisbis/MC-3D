@@ -322,7 +322,10 @@ function setPending(key, n) {
 function watchLoading(ts) {
   ts.loadProgress.addEventListener((reqs, processing) => setPending(ts, reqs + processing));
 }
-scene.globe.tileLoadProgressEvent.addEventListener((n) => setPending("globe", scene.globe.show ? n : 0));
+// On the film set the globe is only the backdrop round the set: its tiles
+// topping up in the distance should not flash "Loading" at every move.
+scene.globe.tileLoadProgressEvent.addEventListener((n) =>
+  setPending("globe", scene.globe.show && !document.body.classList.contains("filmset") ? n : 0));
 
 let google;
 const GOOGLE_CACHE = { bytes: (MOBILE ? 256 : 1024) * 1024 * 1024, overflow: (MOBILE ? 64 : 512) * 1024 * 1024 };
