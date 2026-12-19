@@ -857,7 +857,7 @@
    ]
   ]
  ],
- "triangles": 6341891,
+ "triangles": 6362910,
  "tunnel": true,
  "drive": {
   "file": "monte-carlo-drive.png",
@@ -883,20 +883,20 @@
    ]
   ]
  },
- "buildings": 1000,
+ "buildings": 999,
  "dropped": 7,
  "rooftop": 106,
  "roof_plants": 107,
- "levels": 1003,
+ "levels": 1002,
  "towers": 8,
- "trees": 7052,
+ "trees": 7051,
  "yachts": 954,
  "real_floors": 273,
  "styles": [
   328,
   81,
   7,
-  172,
+  171,
   182,
   157,
   1,
@@ -1040,7 +1040,7 @@
  },
  "photo_facade_colours": 55,
  "photo_facade_types": 37,
- "photo_roofs": 956,
+ "photo_roofs": 955,
  "photo_lean": [
   3.3306690738754696e-16,
   -0.029999999999999694
@@ -1158,8 +1158,12 @@
  "barbe_m": 152,
  "barbe_steps": 94,
  "barbe_wall_m": 87,
- "peche_walk_m2": 482,
- "peche_seawall_m": 139,
+ "psw_walk_pieces": 1,
+ "psw_seawall_m": 199,
+ "psw_front_m": 132,
+ "psw_windows": 72,
+ "psw_shrubs": 31,
+ "psw_bastion_windows": 18,
  "peche_entrance": {
   "yard": 12.5,
   "arches": 6,
@@ -1186,7 +1190,7 @@
  "ne_wood_trees": 230,
  "sea_walk_pieces": 1,
  "sea_walk_wall_m": 128,
- "ne_shore_rocks": 405,
+ "ne_shore_rocks": 396,
  "soccal_roof_trees": 13,
  "soccal": 1,
  "solarium_tiers": 6,
@@ -1277,11 +1281,11 @@
   "ground": 730258,
   "roads": 359933,
   "buildings": 65480,
-  "trees": 1794932,
+  "trees": 1795778,
   "harbour": 67244,
   "photo roofs": 0
  },
- "roof_kit": 3262,
+ "roof_kit": 3294,
  "roof_texels_per_m": 3.89,
  "sources": [
   "IGN LiDAR HD MNT/MNS (Etalab 2.0)",

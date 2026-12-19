@@ -1259,8 +1259,8 @@ def paint_ground(ways, mnt, sea, bmask, canopy, ortho, shadow=None, roofs=None):
         (int((bx1_ - bx0_) * px), int((by1_ - by0_) * px)), Image.BILINEAR).filter(ImageFilter.GaussianBlur(2))
     img.paste(tuple(hexrgb("#8e8a82")), (int((bx0_ - X0) * px), int((Y1 - by1_) * px)), mk_)
     d = ImageDraw.Draw(img)
-    for q in to_polys(LineString(PECHE_EDGE).buffer(1.5, cap_style=2)):
-        poly(np.asarray(q.exterior.coords), "#b9b3a8")
+    for q in to_polys(psw_walk_poly() if PSW else LineString(PECHE_EDGE).buffer(1.5, cap_style=2)):
+        poly(np.asarray(q.exterior.coords), "#bdb5a6")
     poly(np.asarray(NE_COVE.exterior.coords), "#cdbf9f")
     # The sea walk under the east cliff: reddish paving.
     for q in to_polys(sea_walk_line().buffer(SEA_WALK_W / 2, cap_style=2)):
@@ -3782,6 +3782,10 @@ def buildings(m, feats, mns, mnt, ortho, stats, facades, photo=None):
                 if not DIGUE_DONE:
                     DIGUE_DONE.append(1)
                     footprint.append(digue_footprint())
+                continue
+            if key == PSW_BASTION:
+                # The Pêcheurs bastion: psw_bastion() builds it (main).
+                footprint.append(poly)
                 continue
             if key == SOCCAL:
                 # The Appontement Jules Soccal: soccal() builds it (main).
@@ -8810,6 +8814,8 @@ def no_tree_zones(ways):
         out.append(QA["poly"].buffer(3.0))         # quai_albert() plants its own pines
     out.append(digue_zone())                       # digue() plants the abutment's walk
     out.append(PECHE_DECK.buffer(0.5))             # peche_deck_trees() plants the car park's roof garden
+    if PSW:
+        out.append(psw_zone())                     # the Pêcheurs ledge walk and the car park's sea front
     if NE_WOOD_ZONE is not None:
         out.append(NE_WOOD_ZONE)                   # ne_wood_trees() plants the north-east pine wood
     out.append(passerelle_rocher_zone().buffer(2.5))   # no trunk through the footbridge or its lift
@@ -13031,6 +13037,277 @@ def peche_terrace(gm, m, mnt, gz, stats):
     return round(L_wall)
 
 
+# The Pêcheurs sea walk (2026-12-19): the sett footway along the car
+# park's sea face (OpenStreetMap) is not at sea level but on a ledge at
+# 12.5 m (LiDAR MNS), from the steps up to the Museum round the yard to the
+# sea walk under the east cliff and on to the digue. Below it a dressed
+# stone sea wall drops to the rocks; above it the car park's sea front
+# rises to the deck (25-31 m): pale stone bays with small arched windows
+# and doors on the walk (Google 3D, 20 cm photo). The set had one rubble
+# slope from the sea to the deck and the walk at the water's edge.
+PSW_LINE = [(1056508.5, 6302404.6), (1056515.0, 6302401.1), (1056525.5, 6302399.7), (1056541.9, 6302396.0),
+            (1056604.8, 6302473.9), (1056610.2, 6302506.9), (1056612.8, 6302526.4), (1056609.9, 6302530.2)]
+PSW_Z = 12.55                             # m: the walk (LiDAR, 12.5-12.6 all along)
+PSW_STEP = 1.5
+PSW_STONE = "#d8d0bf"                     # the front's pale stone
+PSW_SEAWALL = "#c4bcac"
+PSW_BASTION = "BATIMENT0000000074078957"  # the round-ended bastion at the south-west end (BD TOPO, was an orange block)
+PSW = {}
+
+
+def psw_setup(mns):
+    """Stations along the walk, every 1.5 m: the seaward normal, the sea
+    wall's edge and the car park front's line (offsets to the sea, from
+    the LiDAR MNS: the 12.5 m ledge between them), the front's top."""
+    S = Raster(mns)
+    L = LineString(PSW_LINE)
+    n_ = int(L.length / PSW_STEP)
+    d = np.linspace(0.0, L.length, n_ + 1)
+    P = np.array([L.interpolate(x).coords[0] for x in d])
+    T = np.gradient(P, axis=0)
+    T /= np.linalg.norm(T, axis=1, keepdims=True)
+    T = ndimage.uniform_filter1d(T, 3, axis=0, mode="nearest")
+    T /= np.linalg.norm(T, axis=1, keepdims=True)
+    N = np.column_stack([T[:, 1], -T[:, 0]])                # to the sea (the walk's right going north)
+    o = np.arange(-14.0, 4.01, 0.25)                         # offsets to the sea
+    tw, tf, top = np.full(len(P), np.nan), np.full(len(P), np.nan), np.full(len(P), np.nan)
+    for i, (p_, n__) in enumerate(zip(P, N)):
+        q = p_[None] + o[:, None] * n__[None]
+        z = np.nan_to_num(S.sample(q[:, 0], q[:, 1]), nan=0.0)
+        hi = np.nonzero(z > 9.0)[0]
+        if not len(hi):
+            continue
+        k = hi[-1]                                           # the seaward edge of the ledge
+        tw[i] = o[k]
+        up = np.nonzero((z > 19.0) & (o < tw[i] - 1.0) & (o > tw[i] - 10.0))[0]
+        if len(up):
+            j = up[-1]
+            tf[i] = o[j]
+            zz = z[max(0, j - 12):max(1, j - 2)]
+            top[i] = float(np.median(zz)) if len(zz) else 25.5
+    tw = np.clip(ndimage.median_filter(np.nan_to_num(tw, nan=1.5), 5, mode="nearest"), -0.5, 2.5)
+    tw = ndimage.uniform_filter1d(tw, 3, mode="nearest")
+    has = np.isfinite(tf)
+    has = ndimage.binary_opening(ndimage.binary_closing(has, iterations=2), iterations=2)
+    tf_ = ndimage.median_filter(np.where(np.isfinite(tf), tf, -12.0), 5, mode="nearest")
+    tf_ = np.minimum(ndimage.uniform_filter1d(tf_, 3, mode="nearest"), tw - 2.2)
+    top_ = ndimage.median_filter(np.nan_to_num(top, nan=25.5), 7, mode="nearest")
+    top_ = np.clip(ndimage.uniform_filter1d(top_, 3, mode="nearest"), 25.3, 31.0)
+    z = PSW_Z + 0.25 * np.clip((d - (L.length - 7.0)) / 7.0, 0.0, 1.0)
+    PSW.update(P=P, N=N, d=d, tw=tw, tf=np.where(has, tf_, np.nan), top=top_, z=z)
+    return int(has.sum())
+
+
+def _psw_band(a, b):
+    """The polygon between offsets a(i) and b(i) (arrays, to the sea)."""
+    P, N = PSW["P"], PSW["N"]
+    A = P + N * np.asarray(a)[:, None]
+    B = P + N * np.asarray(b)[:, None]
+    g = Polygon(np.vstack([A, B[::-1]]))
+    return g if g.is_valid else g.buffer(0)
+
+
+def psw_walk_poly():
+    """The ledge: from the sea wall's edge to the front (at the yard, the
+    whole width of the yard is the same level: 6 m of walk drawn)."""
+    tw, tf = PSW["tw"], PSW["tf"]
+    inner = np.where(np.isfinite(tf), tf, tw - 6.0)
+    return _psw_band(inner, tw)
+
+
+def psw_ground(mnt):
+    """Ledge cells at the walk's level, on under the front (its roof
+    hides the step up to the deck); the sea wall's foot kept low."""
+    if not PSW:
+        return mnt
+    tw, tf, z = PSW["tw"], PSW["tf"], PSW["z"]
+    inner = np.where(np.isfinite(tf), tf - 2.0, tw - 10.0)
+    band = _psw_band(inner, tw)
+    foot = _psw_band(tw + 0.2, tw + 1.4)
+    out = mnt.copy()
+    for g, low in ((band, False), (foot, True)):
+        x0, y0, x1, y1 = g.bounds
+        c0, c1 = max(int((x0 - X0) / RES), 0), min(int((x1 - X0) / RES) + 1, mnt.shape[1])
+        r0, r1 = max(int((Y1 - y1) / RES), 0), min(int((Y1 - y0) / RES) + 1, mnt.shape[0])
+        rr, cc = np.mgrid[r0:r1, c0:c1]
+        cx, cy = cell_xy(rr, cc)
+        k = contains_xy(g, cx, cy)
+        sub = out[r0:r1, c0:c1]
+        if low:
+            sub[k] = np.minimum(np.nan_to_num(sub[k], nan=0.5), 0.8)
+        else:
+            L = LineString(PSW_LINE)
+            dd = np.array([L.project(Point(a_, b_)) for a_, b_ in zip(cx[k], cy[k])])
+            zz = np.interp(dd, PSW["d"], z)
+            # At the yard, only lift/lower what is near the level already
+            # (the front block and the planted bank keep theirs).
+            cur = sub[k]
+            ok = ~((cur > zz + 3.0) & ~np.isfinite(np.interp(dd, PSW["d"], tf)))
+            sub[k] = np.where(ok, zz - 0.12, cur)
+        out[r0:r1, c0:c1] = sub
+    return out
+
+
+def psw_zone():
+    """The ledge, its sea wall's foot and the front (no trees there)."""
+    tw, tf = PSW["tw"], PSW["tf"]
+    return _psw_band(np.where(np.isfinite(tf), tf - 3.0, tw - 6.0), tw + 1.6)
+
+
+def _psw_st(F, q):
+    d_ = np.asarray(q, float) - F.O
+    return float(d_ @ F.u), float(d_ @ F.v)
+
+
+def psw_walk(gm, m, mnt, stats):
+    """The ledge walk, its parapet and sea wall, the car park's sea front
+    above it, a planter along the yard's edge."""
+    if not PSW:
+        return 0
+    mntR = Raster(mnt)
+    P, N, tw, tf, top, z = PSW["P"], PSW["N"], PSW["tw"], PSW["tf"], PSW["top"], PSW["z"]
+    L = LineString(PSW_LINE)
+    zf_ = lambda x, y: np.interp([L.project(Point(a_, b_)) for a_, b_ in zip(np.atleast_1d(x), np.atleast_1d(y))],
+                                 PSW["d"], z) + 0.08
+    stats["psw_walk_pieces"] = _flat_slab(gm, psw_walk_poly(), zf_)
+    sw = np.array(hexrgb(PSW_SEAWALL), float)
+    stone = np.array(hexrgb(PSW_STONE), float)
+    cope = np.array(hexrgb("#ebe5d8"), float)
+    dark = np.array(hexrgb("#2a2622"), float)
+    W = P + N * tw[:, None]                                  # the sea wall's top edge
+    L_sea = 0.0
+    for i in range(len(P) - 1):
+        a, b = W[i], W[i + 1]
+        dv = b - a
+        Ls = float(np.hypot(*dv))
+        if Ls < 0.2:
+            continue
+        F = Frame(m, a, dv)                                  # t: to the sea
+        q = (a + b) / 2 + F.v[None] * np.array([1.5, 2.5, 3.5])[:, None]
+        zb = mntR.sample(q[:, 0], q[:, 1])
+        zfoot = float(np.clip(np.nanmin(zb) if np.isfinite(zb).any() else 0.3, -0.5, 1.0))
+        za, zb_ = float(z[i]), float(z[i + 1])
+        # Battered sea wall (dressed stone), parapet and coping.
+        F.quad((-0.02, 1.3, zfoot - 0.6), (Ls + 0.02, 1.3, zfoot - 0.6), (Ls + 0.02, 0.0, zb_), (-0.02, 0.0, za), sw,
+               (0, 1, 0.12), style=RUBBLE, uvm=0.5)
+        F.box(-0.03, Ls + 0.03, -0.45, 0.0, min(za, zb_) - 0.1, max(za, zb_) + 0.95, stone, top=False, style=RUBBLE,
+              uvm=0.45)
+        F.box(-0.04, Ls + 0.04, -0.5, 0.05, max(za, zb_) + 0.95, max(za, zb_) + 1.07, cope)
+        L_sea += Ls
+    # The front: quads between the stations (no gaps at the bends), a
+    # roof back to under the deck's edge, the back wall down to the deck.
+    Fr = P + N * np.nan_to_num(tf, nan=0.0)[:, None]
+    Bk = P + N * (np.nan_to_num(tf, nan=0.0) - 4.0)[:, None]
+    L_front, n_win = 0.0, 0
+    run = 0.0
+    for i in range(len(P) - 1):
+        if not (np.isfinite(tf[i]) and np.isfinite(tf[i + 1])):
+            continue
+        a, b = Fr[i], Fr[i + 1]
+        dv = b - a
+        Ls = float(np.hypot(*dv))
+        if Ls < 0.05:
+            continue
+        F = Frame(m, a, dv)                                  # t: to the sea
+        za, zb_ = float(z[i]) - 0.2, float(z[i + 1]) - 0.2
+        ta, tb = float(top[i]), float(top[i + 1])
+        (s2, t2), (s3, t3) = _psw_st(F, Bk[i]), _psw_st(F, Bk[i + 1])
+        F.quad((0.0, 0.0, za), (Ls, 0.0, zb_), (Ls, 0.0, tb), (0.0, 0.0, ta), stone, (0, 1, 0))
+        F.quad((0.0, 0.0, ta), (Ls, 0.0, tb), (s3, t3, tb), (s2, t2, ta), stone * 1.02, (0, 0, 1))
+        F.quad((s2, t2, ta), (s3, t3, tb), (s3, t3, 24.0), (s2, t2, 24.0), stone * 0.9, (0, -1, 0))
+        # Plinth, string course, parapet and coping.
+        F.box(0.0, Ls, -0.1, 0.12, min(za, zb_), min(za, zb_) + 0.8, stone * 0.93, top=True, sides="tT")
+        F.box(0.0, Ls, -0.1, 0.1, 18.6, 18.85, stone * 1.04, top=True, bottom=True, sides="T")
+        tp = min(ta, tb)
+        F.box(-0.02, Ls + 0.02, -0.45, 0.06, tp, tp + 0.95, stone * 1.01, top=False, sides="tTsS")
+        F.box(-0.04, Ls + 0.04, -0.5, 0.1, tp + 0.95, tp + 1.07, cope)
+        # Bays: a pilaster every 9 m; two small arched windows a bay on
+        # two rows, a door on the walk every other bay (Google 3D).
+        s0 = run
+        run += Ls
+        for x in np.arange(np.ceil(s0 / 9.0) * 9.0, run, 9.0):
+            sx = x - s0
+            F.box(sx - 0.45, sx + 0.45, 0.0, 0.3, min(za, zb_), tp - 0.1, stone * 0.97, top=True, sides="tTsS")
+        for g_ in np.arange(np.floor(s0 / 9.0) * 9.0, run + 9.0, 9.0):
+            for gx, door in ((g_ + 3.0, False), (g_ + 6.0, False), (g_ + 4.5, int(round(g_ / 9.0)) % 2 == 0)):
+                if not (s0 <= gx < run):
+                    continue
+                sx_ = gx - s0
+                if door:
+                    zw = float(z[i]) + 0.05
+                    F.window("+t", 0.0, sx_, 1.2, zw, zw + 2.2, 0, 0, frame=stone * 1.05, arch=True, dark=True,
+                             band=0.16, depth=0.08, sill=False)
+                    continue
+                for zr in (15.4, 20.6):
+                    if zr + 2.4 < tp:
+                        F.window("+t", 0.0, sx_, 0.85, zr, zr + 1.2, 0, 0, frame=stone * 1.05, arch=True, dark=True,
+                                 band=0.14, depth=0.08)
+                        n_win += 1
+        L_front += Ls
+    # A planter of shrubs along the yard's edge, inside the parapet.
+    rnd = np.random.default_rng(57)
+    green = [np.array(hexrgb(c_), float) for c_ in ("#4f7a3c", "#5c8746", "#46703a")]
+    n_sh = 0
+    for i in range(0, len(P) - 1):
+        if np.isfinite(tf[i]) or PSW["d"][i] < 60 or PSW["d"][i] > L.length - 10:
+            continue
+        p_ = P[i] + N[i] * (tw[i] - 1.3)
+        _box(m, p_[0], p_[1], N[i][::-1] * np.array([1, -1]), PSW_STEP + 0.05, 1.3, z[i], z[i] + 0.55,
+             np.array(hexrgb("#bfb6a4"), float))
+        if rnd.random() < 0.8:
+            _ball(m, p_[0], p_[1], z[i] + 0.55 + 0.5, rnd.uniform(0.6, 0.95), rnd.choice(green), None)
+            n_sh += 1
+    stats["psw_seawall_m"] = round(L_sea)
+    stats["psw_front_m"] = round(L_front)
+    stats["psw_windows"] = n_win
+    stats["psw_shrubs"] = n_sh
+    return round(L_sea)
+
+
+def psw_bastion_plan(feats):
+    for f in feats:
+        if f["properties"].get("cleabs") == PSW_BASTION:
+            g = shapely.force_2d(shape(f["geometry"]))
+            return orient(max(to_polys(g), key=lambda q: q.area), 1.0)
+    return None
+
+
+def psw_bastion(m, feats, stats):
+    """The bastion at the south-west end, where the walk meets the steps
+    up to the Museum: pale stone like the front, small arched windows on
+    the sea sides, a garden on its roof (BD TOPO outline, LiDAR roof
+    ~31 m; it had come out as an orange town house)."""
+    g = psw_bastion_plan(feats)
+    if g is None:
+        return None
+    stone = np.array(hexrgb(PSW_STONE), float)
+    cope = np.array(hexrgb("#ebe5d8"), float)
+    z0, z1 = PSW_Z - 0.2, 30.6
+    add_walls(m, g, z0, z1, z0, 100, stone, PLAIN, min_edge=0.01)
+    _flat_poly(m, g, z1, stone * 1.02)
+    inner = g.buffer(-0.5, join_style=2)
+    _flat_poly(m, inner, z1 + 0.25, np.array(hexrgb("#5e8446"), float))
+    ring = g.difference(inner)
+    add_walls(m, g, z1, z1 + 0.9, z1, 100, stone, PLAIN, min_edge=0.01)
+    _flat_poly(m, ring, z1 + 0.9, cope)
+    C = np.array(g.exterior.coords)[:, :2]
+    sea = np.array([0.55, -0.83])
+    n_ = 0
+    for a, b in zip(C[:-1], C[1:]):
+        dv = b - a
+        Ls = float(np.hypot(*dv))
+        F = Frame(m, a, dv)
+        if Ls < 3.0 or (F.v @ sea) < 0.1:
+            continue
+        for sx in np.arange(1.6, Ls - 1.2, 2.6):
+            for zr in (16.0, 21.0, 26.0):
+                F.window("+t", 0.0, sx, 0.8, zr, zr + 1.1, 0, 0, frame=stone * 1.05, arch=True, dark=True, band=0.13,
+                         depth=0.08)
+                n_ += 1
+    stats["psw_bastion_windows"] = n_
+    return g
+
+
 # The Parking des Pêcheurs' north end, under the prison: from the yard at
 # the Pêcheurs tunnel's south mouth (12.6 m) its front rises to the garden
 # on its roof (25 m), pale beige render, a row of wide segmental arches
@@ -13089,7 +13366,9 @@ def peche_entrance(m, mnt, stats):
     zy = float(np.nanmedian(g)) if np.isfinite(g).any() else 12.6
     # (its roof is the cinema's deck: flush with it, a parapet on the edge)
     top = CINE_Z
-    F.box(0.0, L, -PECHE_DEPTH, 0.0, zy - 3.0, top, wall, sides="tTsS", style=None)
+    # (its south end stands on the ledge walk's sea wall: no deep foot there)
+    F.box(0.0, L, -PECHE_DEPTH, 0.0, zy - 0.2, top, wall, sides="tTsS", style=None)
+    F.box(4.0, L, -PECHE_DEPTH, 0.0, zy - 3.0, zy - 0.2, wall, top=False, sides="tTsS", style=None)
     F.box(-0.1, L + 0.1, -0.35, 0.45, top - 0.5, top + 1.0, wall * 1.02)          # parapet
     F.box(-0.15, L + 0.15, -0.4, 0.5, top + 1.0, top + 1.12, wall * 1.08)         # coping
     F.box(-0.1, L + 0.1, -0.1, 0.25, 18.6, 18.9, wall * 0.97)                      # string course
@@ -13187,7 +13466,12 @@ def cine_ground(mnt):
     cx, cy = cell_xy(rr, cc)
     out = mnt.copy()
     sub = out[r0:r1, c0:c1]
-    sub[contains_xy(Z.buffer(0.6), cx, cy)] = CINE_Z
+    # (not past the car park's front onto the yard: that made a spike
+    # between the ramps)
+    A, B = (np.array(p_, float) for p_ in PECHE_FRONT)
+    Ff = Frame(None, A, B - A)
+    yard = Ff.poly(-3.0, float(np.hypot(*(B - A))) + 3.0, -1.0, 14.0)
+    sub[contains_xy(Z.buffer(0.6).difference(yard), cx, cy)] = CINE_Z
     out[r0:r1, c0:c1] = sub
     return out
 
@@ -13495,7 +13779,7 @@ def ne_shore_rocks(m, mnt, sea, stats):
     rnd = np.random.default_rng(101)
     x0, y0, x1, y1 = NE_SHORE_BOX
     avoid = unary_union([sea_walk_line().buffer(SEA_WALK_W / 2 + 0.7, cap_style=2), NE_COVE,
-                         LineString(PECHE_EDGE).buffer(1.9, cap_style=2),
+                         LineString(PECHE_EDGE).buffer(1.9, cap_style=2)] + ([psw_zone()] if PSW else []) + [
                          Point(*FORT_C).buffer(15.0), digue_frame().poly(-10.0, DIGUE_ROOT, -95.0, 30.0)])
     avoid = shapely.prepared.prep(avoid)
     cols = [np.array(hexrgb(c_), float) for c_ in ("#a29d93", "#958f86", "#b0aa9f", "#8a857d")]
@@ -16633,8 +16917,8 @@ def ne_scrub(m, mns, mnt, ortho_hi, bmask, ways, stats, step=2.5):
                         if t.get("highway") in ("footway", "steps", "path", "pedestrian", "service") and not c
                         and len(p_) >= 2 and LineString(p_).intersects(box(x0, y0, x1, y1))] +
                        [Point(*FORT_C).buffer(15.0), Polygon(ESP_YARD).buffer(3.0), cine_zone().buffer(1.0),
-                        sea_walk_line().buffer(SEA_WALK_W / 2 + 0.8),
-                        digue_frame().poly(19.0, DIGUE_ROOT, -95.0, SOL_PROM_T)] or [Polygon()])
+                        sea_walk_line().buffer(SEA_WALK_W / 2 + 0.8)] + ([psw_zone()] if PSW else []) +
+                       [digue_frame().poly(19.0, DIGUE_ROOT, -95.0, SOL_PROM_T)] or [Polygon()])
     keep = shapely.prepared.prep(keep)
     rnd = np.random.default_rng(71)
     leaf = [np.array(hexrgb(c_), float) for c_ in ("#3f5a2c", "#4b6634", "#56703a", "#5d6b3b")]
@@ -24431,6 +24715,7 @@ def main():
     ROCHER_GARDENS = rocher_gardens_setup(ways)
     print("north-east pine wood…", ne_wood_setup(ways), "m2")
     soccal_setup(mns)
+    print("Pêcheurs ledge walk stations with a front:", psw_setup(mns))
     global JG
     JG = jg_setup(ways)
     if JG is not None:
@@ -24579,8 +24864,8 @@ def main():
     canopy = ndimage.zoom(canopy, 0.5, order=1)
     print("Fontvieille podiums…", podium_setup(ways, mnt_f))
     print("Grimaldi Forum esplanade…", gf_esp_setup(ways, mnt_f, fps), "m2 of esplanade and pavement")
-    gm, gz = ground_mesh(gf_ground(kj_ground(mcb_ground(jg_ground(larvotto_ground(sea_walk_ground(cine_ground(peche_ground(qant_ground(yc_ground(esp_ground(solarium_ground(wq_ground(
-        heliport_ground(podium_ground(milano_mnt(mnt_ground)))))))))))))))), sea)
+    gm, gz = ground_mesh(gf_ground(kj_ground(mcb_ground(jg_ground(larvotto_ground(sea_walk_ground(psw_ground(cine_ground(peche_ground(qant_ground(yc_ground(esp_ground(solarium_ground(wq_ground(
+        heliport_ground(podium_ground(milano_mnt(mnt_ground))))))))))))))))), sea)
     print("podium walls…", podium_walls(gm, bm, stats), "m")
     print("heliport…", heliport(gm, bm, ortho_hi, stats), "triangles of apron and paint")
     print("west quays…", wq_build(gm, bm, sea, stats), "m of quay wall")
@@ -24617,8 +24902,9 @@ def main():
           stats.get("rocher_brick_m2"), "m2 of brick pavement")
     print("Ruelle Sainte-Barbe…", sainte_barbe(gm, bm, mnt_barbe, stats), "steps,", stats.get("barbe_wall_m"),
           "m of wall over the cove")
-    print("Pêcheurs garden…", peche_terrace(gm, bm, mnt_f, gz, stats), "m of sea wall,",
-          stats.get("peche_walk_m2"), "m2 of walk")
+    print("Pêcheurs ledge walk…", psw_walk(gm, bm, mnt_f, stats), "m of sea wall,", stats.get("psw_front_m"),
+          "m of car park front,", stats.get("psw_windows"), "windows")
+    psw_bastion(bm, feats, stats)
     peche_entrance(bm, mnt_f, stats)
     print("Pêcheurs car park front…", stats.get("peche_entrance"))
     print("Quai Antoine 1er quay…", qant_quay(gm, bm, gz, stats), "gangways,", stats.get("qant_yard_boats"), "boats in the yard,",
