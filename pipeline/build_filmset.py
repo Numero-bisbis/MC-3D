@@ -1243,16 +1243,28 @@ def paint_ground(ways, mnt, sea, bmask, canopy, ortho, shadow=None, roofs=None):
         poly(np.asarray(q.exterior.coords), "#d2cbbb")
     for name_, pts_ in PECHE_ZONES.items():
         poly(pts_, PECHE_COLS[name_])
-    # The cinema's seats: white rows parallel to the screen (north-west side).
-    cin = Polygon(PECHE_ZONES["cinema"]).buffer(-1.5)
-    u_, n_ = np.array((0.676, 0.737)), np.array((0.737, -0.676))
-    c0 = np.array(cin.centroid.coords[0])
-    for k in range(-16, 17):
-        o = c0 + n_ * k * 0.95
-        ln = LineString([o - u_ * 40, o + u_ * 40]).intersection(cin)
-        for g_ in getattr(ln, "geoms", [ln]):
-            if not g_.is_empty and g_.length > 1:
-                line(np.asarray(g_.coords), "#f1efe9", 0.5)
+    # The cinema's floor (its seats, screen and kiosks are built by
+    # cinema_ete()), pale concrete.
+    for q in to_polys(cine_zone()):
+        poly(np.asarray(q.exterior.coords), "#cfcac0")
+    # The low shore from the Pêcheurs car park round to Fort Antoine:
+    # grey rock (Google 3D, Mapillary from the Fort), not the pale stone
+    # of the quays; the cove's shingle.
+    bx0_, by0_, bx1_, by1_ = NE_SHORE_BOX
+    r0_, r1_ = int((Y1 - by1_) / RES), int((Y1 - by0_) / RES)
+    c0_, c1_ = int((bx0_ - X0) / RES), int((bx1_ - X0) / RES)
+    zz_ = mnt[r0_:r1_, c0_:c1_]
+    low_ = np.isfinite(zz_) & (zz_ > 0.3) & (zz_ < 4.5)
+    mk_ = Image.fromarray((low_ * 255).astype(np.uint8)).resize(
+        (int((bx1_ - bx0_) * px), int((by1_ - by0_) * px)), Image.BILINEAR).filter(ImageFilter.GaussianBlur(2))
+    img.paste(tuple(hexrgb("#8e8a82")), (int((bx0_ - X0) * px), int((Y1 - by1_) * px)), mk_)
+    d = ImageDraw.Draw(img)
+    for q in to_polys(LineString(PECHE_EDGE).buffer(1.5, cap_style=2)):
+        poly(np.asarray(q.exterior.coords), "#b9b3a8")
+    poly(np.asarray(NE_COVE.exterior.coords), "#cdbf9f")
+    # The sea walk under the east cliff: reddish paving.
+    for q in to_polys(sea_walk_line().buffer(SEA_WALK_W / 2, cap_style=2)):
+        poly(np.asarray(q.exterior.coords), "#b39a8c")
     if QA_ANT is not None:
         # Quai Antoine 1er: the pavement along the arcade, parking and the
         # boat yard, the harbour lane, the red-brick promenade on the edge
@@ -3770,6 +3782,12 @@ def buildings(m, feats, mns, mnt, ortho, stats, facades, photo=None):
                 if not DIGUE_DONE:
                     DIGUE_DONE.append(1)
                     footprint.append(digue_footprint())
+                continue
+            if key == SOCCAL:
+                # The Appontement Jules Soccal: soccal() builds it (main).
+                if not SOC_DONE:
+                    SOC_DONE.append(1)
+                    footprint.append(soccal_plan())
                 continue
             if key == CHAPITEAU:
                 footprint.append(chapiteau(m, mntR, stats))
@@ -8791,6 +8809,9 @@ def no_tree_zones(ways):
     if QA is not None:
         out.append(QA["poly"].buffer(3.0))         # quai_albert() plants its own pines
     out.append(digue_zone())                       # digue() plants the abutment's walk
+    out.append(PECHE_DECK.buffer(0.5))             # peche_deck_trees() plants the car park's roof garden
+    if NE_WOOD_ZONE is not None:
+        out.append(NE_WOOD_ZONE)                   # ne_wood_trees() plants the north-east pine wood
     out.append(passerelle_rocher_zone().buffer(2.5))   # no trunk through the footbridge or its lift
     if JG is not None:
         out.append(JG["zone"].buffer(0.5))          # jardin_japonais() plants its own
@@ -13066,9 +13087,11 @@ def peche_entrance(m, mnt, stats):
     ss = np.linspace(0.5, L - 0.5, 12)
     g = mntR.sample(*np.array([F.xy(s_, 4.0) for s_ in ss]).T)
     zy = float(np.nanmedian(g)) if np.isfinite(g).any() else 12.6
-    top = 26.3
+    # (its roof is the cinema's deck: flush with it, a parapet on the edge)
+    top = CINE_Z
     F.box(0.0, L, -PECHE_DEPTH, 0.0, zy - 3.0, top, wall, sides="tTsS", style=None)
-    F.box(-0.1, L + 0.1, -0.2, 0.45, top - 0.5, top + 0.15, wall * 1.04)          # coping
+    F.box(-0.1, L + 0.1, -0.35, 0.45, top - 0.5, top + 1.0, wall * 1.02)          # parapet
+    F.box(-0.15, L + 0.15, -0.4, 0.5, top + 1.0, top + 1.12, wall * 1.08)         # coping
     F.box(-0.1, L + 0.1, -0.1, 0.25, 18.6, 18.9, wall * 0.97)                      # string course
     # The arches of the top level.
     n_arch = 6
@@ -13114,6 +13137,532 @@ def peche_entrance(m, mnt, stats):
         n_r += 1
     stats["peche_entrance"] = {"yard": round(zy, 1), "arches": n_arch, "ramps": n_r}
     return F.poly(0.0, L, -PECHE_DEPTH, 0.0)
+
+
+
+# ------------------------------------------------------ Cinéma d'été ----
+# The Monaco Open Air Cinema, on the Parking des Pêcheurs' lower deck
+# (25.25 m, LiDAR) beside the garden, from June to September. The 20 cm
+# photo (summer) and the LiDAR show it: the screen, about 220 m² (22 m wide,
+# its top at 37.3 m: a 22 m wall of returns along the deck's north-west
+# edge, a long white strip in the photo), about 500 cushioned seats in
+# rows facing it (pale rows in the photo, aisles between the blocks), the
+# projection booth at the back (a dark block 29 m from the screen, on its
+# axis), and three octagonal kiosks under red tiled roofs (the bar and
+# tickets) where OpenStreetMap maps them (LiDAR roofs 28.6-30.3 m). Out of
+# season the deck is a five-a-side and basketball court (OpenStreetMap);
+# the set shows the summer.
+CINE_O = (1056555.3, 6302486.7)            # the screen's centre at its foot
+CINE_U = (0.68, 0.733)                     # s along the screen (to the north-east); t to the seats (south-east)
+CINE_Z = 25.25                             # m NGF: the deck (LiDAR 25.1-25.4)
+CINE_FLOOR = Polygon([(1056541.0, 6302468.0), (1056547.5, 6302476.0), (1056557.0, 6302483.0), (1056565.5, 6302491.5),
+                      (1056574.0, 6302494.0), (1056583.0, 6302490.0), (1056588.0, 6302482.0), (1056591.5, 6302471.0),
+                      (1056588.0, 6302460.0), (1056583.0, 6302452.5), (1056572.0, 6302452.0), (1056560.0, 6302454.5),
+                      (1056546.0, 6302455.0), (1056539.5, 6302461.0)])
+CINE_HALF, CINE_BOTTOM, CINE_TOP = 11.0, 27.0, 37.3
+CINE_KIOSKS = [((1056554.3, 6302463.1), 28.6, 2.5), ((1056562.0, 6302457.8), 28.9, 2.5),
+               ((1056584.0, 6302460.5), 30.3, 3.1)]    # centre, roof top (LiDAR), wall height
+CINE_BOOTH = (1056578.5, 6302466.0)
+CINE_SEAT = "#e9e7e1"
+
+
+def cine_frame(m=None):
+    return Frame(m, CINE_O, CINE_U)
+
+
+def cine_zone():
+    """The cinema's own ground: the floor and the strip under the screen."""
+    return unary_union([CINE_FLOOR, cine_frame().poly(-CINE_HALF - 1.0, CINE_HALF + 1.0, -2.6, 1.0)])
+
+
+def cine_ground(mnt):
+    """The 3 m grid rose from the deck to the garden (29 m) and to the
+    bank behind the screen across the cinema, so its floor sloped: the
+    floor is laid level, the strip under the screen too."""
+    Z = cine_zone()
+    x0, y0, x1, y1 = Z.bounds
+    c0, c1 = max(int((x0 - X0) / RES), 0), min(int((x1 - X0) / RES) + 1, mnt.shape[1])
+    r0, r1 = max(int((Y1 - y1) / RES), 0), min(int((Y1 - y0) / RES) + 1, mnt.shape[0])
+    rr, cc = np.mgrid[r0:r1, c0:c1]
+    cx, cy = cell_xy(rr, cc)
+    out = mnt.copy()
+    sub = out[r0:r1, c0:c1]
+    sub[contains_xy(Z.buffer(0.6), cx, cy)] = CINE_Z
+    out[r0:r1, c0:c1] = sub
+    return out
+
+
+def cinema_ete(gm, m, mnt, stats):
+    mntR = Raster(mnt)
+    F = cine_frame(m)
+    Z = CINE_Z
+    rnd = np.random.default_rng(83)
+    dark = np.array(hexrgb("#1e2022"), float)
+    steel = np.array(hexrgb("#2c2f31"), float)
+    white = np.array(hexrgb("#f3f3f0"), float)
+    render = np.array(hexrgb("#d8cfbe"), float)
+    # The floor: pale concrete, level.
+    zone = cine_zone()
+    stats["cine_floor_m2"] = round(sum(q.area for q in to_polys(zone)))
+    _flat_slab(gm, zone, Z + 0.04)
+    # Retaining walls where the ground beyond the floor is higher (the
+    # garden at 29 m, the bank under the glazed walkway behind the screen).
+    P = np.asarray(orient(zone if zone.geom_type == "Polygon" else max(to_polys(zone), key=lambda q: q.area),
+                          1.0).exterior.coords)
+    L_wall = 0.0
+    for a, b in zip(P[:-1], P[1:]):
+        d = b - a
+        L = float(np.hypot(*d))
+        if L < 0.5:
+            continue
+        nrm = np.array([d[1], -d[0]]) / L                  # outward (counter-clockwise ring)
+        k = max(2, int(L / 1.5))
+        zs = []
+        for f in np.linspace(0.1, 0.9, k):
+            q = a + d * f + nrm * np.array([1.5, 2.5, 3.5])[:, None]
+            zz = mntR.sample(q[:, 0], q[:, 1])
+            zs.append(np.nanmedian(zz) if np.isfinite(zz).any() else np.nan)
+        zo = float(np.nanmedian(zs)) if np.isfinite(zs).any() else np.nan
+        if not np.isfinite(zo) or zo < Z + 1.2 or zo > Z + 8.0:
+            continue
+        Fw = Frame(m, a, d)                                  # t: outward
+        Fw.box(-0.3, L + 0.3, 0.0, 0.6, Z - 0.3, zo + 0.15, render, style=RUBBLE, uvm=0.45)
+        Fw.box(-0.35, L + 0.35, -0.08, 0.68, zo + 0.15, zo + 0.3, render * 1.06)
+        L_wall += L
+    stats["cine_wall_m"] = round(L_wall)
+    # The screen: a white face on a black frame, a steel scaffold behind,
+    # a black skirt down to the deck.
+    H = CINE_HALF
+    F.box(-H - 0.5, H + 0.5, -0.35, 0.0, CINE_BOTTOM - 0.4, CINE_TOP + 0.4, dark, sides="stST")
+    F.face_quad("+t", 0.0, -H, H, CINE_BOTTOM, CINE_TOP, white, out=0.03)
+    F.box(-H - 0.6, H + 0.6, -0.6, 0.4, Z, CINE_BOTTOM - 0.4, dark)                    # the skirt
+    for s_ in np.linspace(-H, H, 9):
+        F.box(s_ - 0.12, s_ + 0.12, -2.2, -1.96, Z, CINE_TOP, steel, top=False)         # back posts
+        for z_ in np.arange(Z + 2.0, CINE_TOP, 2.6):
+            F.box(s_ - 0.06, s_ + 0.06, -2.0, -0.35, z_, z_ + 0.1, steel, top=False)    # ties to the frame
+    for z_ in np.arange(Z + 2.0, CINE_TOP + 0.1, 2.6):
+        F.box(-H, H, -2.2, -1.98, z_ - 0.06, z_ + 0.06, steel, top=False)              # rails
+    for sg in (-1, 1):                                                                # speaker stacks
+        s_ = sg * (H + 1.6)
+        F.box(s_ - 0.6, s_ + 0.6, -0.4, 0.5, Z, Z + 3.2, dark)
+    # The seats: rows parallel to the screen, three blocks split by two
+    # aisles, a wide gangway across the middle; each seat a cushion on a
+    # dark frame with a padded back.
+    keep = CINE_FLOOR.buffer(-0.9)
+    for c_, top_, wall_ in CINE_KIOSKS:
+        keep = keep.difference(Point(c_).buffer(4.6))
+    bs = (np.array(CINE_BOOTH) - F.O) @ F.u
+    bt = (np.array(CINE_BOOTH) - F.O) @ F.v
+    keep = keep.difference(F.poly(bs - 4.5, bs + 4.5, bt - 3.8, bt + 3.5))
+    keep = shapely.prepared.prep(keep)
+    seat = np.array(hexrgb(CINE_SEAT), float)
+    frame_c = np.array(hexrgb("#3b3e40"), float)
+    n_seat = 0
+    pitch, row = 0.62, 1.0
+    for k in range(19):
+        t0 = 5.5 + k * row + (1.2 if k >= 10 else 0.0)              # the cross gangway after row 10
+        for s_ in np.arange(-12.5, 12.51, pitch):
+            if abs(abs(s_) - 4.9) < 0.75:                           # the aisles
+                continue
+            if not keep.contains(Point(*F.xy(s_, t0 + 0.25))):
+                continue
+            a0, a1 = s_ - 0.25, s_ + 0.25
+            F.box(a0 + 0.06, a1 - 0.06, t0 + 0.05, t0 + 0.5, Z, Z + 0.4, frame_c, top=False)
+            F.box(a0, a1, t0, t0 + 0.52, Z + 0.4, Z + 0.5, seat * rnd.uniform(0.97, 1.02))
+            F.box(a0, a1, t0 + 0.46, t0 + 0.58, Z + 0.5, Z + 0.98, seat * 0.96)
+            n_seat += 1
+    stats["cine_seats"] = n_seat
+    # The projection booth on the axis at the back: a dark block with its
+    # window to the screen and a door at the back.
+    Fb = Frame(m, CINE_BOOTH, F.u)
+    Fb.box(-3.0, 3.0, -2.2, 2.2, Z, Z + 3.1, np.array(hexrgb("#323a37"), float))
+    Fb.box(-3.15, 3.15, -2.35, 2.35, Z + 3.1, Z + 3.3, np.array(hexrgb("#5b605d"), float))
+    Fb.face_quad("-t", -2.2, -2.2, 2.2, Z + 1.6, Z + 2.5, np.array(hexrgb("#0f1416"), float), out=0.03)
+    Fb.face_quad("+t", 2.2, -0.5, 0.5, Z, Z + 2.2, np.array(hexrgb("#1a1d1e"), float), out=0.03)
+    # The three kiosks: eight-sided, rendered walls with dark serving
+    # hatches, an overhanging red-tiled roof to a finial.
+    tile = np.array(hexrgb("#a65f48"), float)
+    cream = np.array(hexrgb("#ece3cf"), float)
+    for (cx, cy), top_, wall_ in CINE_KIOSKS:
+        zk = float(np.nanmedian(mntR.sample(cx + np.array([-1.5, 1.5, 0, 0]), cy + np.array([0, 0, -1.5, 1.5]))))
+        zk = zk if np.isfinite(zk) else Z
+        Fk = Frame(m, (cx, cy), F.u)
+        R = 3.1
+        Fk.drum(0.0, 0.0, zk - 0.3, zk + wall_, R, cream, n=8, th0=math.pi / 8, th1=2 * math.pi + math.pi / 8)
+        for j in (0, 2, 5):                                    # hatches
+            a_ = math.pi / 8 + (j + 0.5) * math.pi / 4
+            Fk.drum(0.0, 0.0, zk + 0.95, zk + 2.05, R + 0.02, dark * 1.3, n=1, th0=a_ - 0.28, th1=a_ + 0.28)
+            Fk.drum(0.0, 0.0, zk + 0.9, zk + 0.98, R + 0.25, cream * 0.95, n=1, th0=a_ - 0.32, th1=a_ + 0.32)
+        Fk.box(-R, R, -R * 0.4, R * 0.4, zk + wall_ - 0.01, zk + wall_, cream, top=True, sides="")
+        Fk.drum(0.0, 0.0, zk + wall_ - 0.25, zk + wall_, R + 0.12, cream * 1.05, n=8,
+                th0=math.pi / 8, th1=2 * math.pi + math.pi / 8)
+        rh = max(0.8, top_ - 0.25 - (zk + wall_))
+        Fk.cone(0.0, 0.0, zk + wall_, R + 0.6, rh, tile * rnd.uniform(0.95, 1.04), n=8, th0=math.pi / 8,
+                th1=2 * math.pi + math.pi / 8)
+        Fk.cone(0.0, 0.0, zk + wall_, R + 0.6, -0.01, cream * 0.8, n=8, th0=math.pi / 8,
+                th1=2 * math.pi + math.pi / 8, kind=PLAIN)       # soffit
+        _ball(m, cx, cy, zk + wall_ + rh + 0.12, 0.16, np.array(hexrgb("#a9a39a")), None, 6, 4)
+    stats["cine_kiosks"] = len(CINE_KIOSKS)
+    # A planter along the parapet over the yard (the dark green strip in
+    # the photo), clipped shrubs in it.
+    hedge = [(1056573.5, 6302491.4), (1056581.5, 6302488.0), (1056585.8, 6302481.0), (1056589.2, 6302471.5)]
+    leaf = [np.array(hexrgb(c_), float) for c_ in ("#40602f", "#4a6a35", "#3a5a2c")]
+    for a, b in zip(hedge[:-1], hedge[1:]):
+        a, b = np.array(a), np.array(b)
+        L = float(np.hypot(*(b - a)))
+        c = (a + b) / 2
+        _box(m, c[0], c[1], b - a, L + 1.0, 1.2, Z, Z + 0.55, render)
+        for f in np.arange(0.6, L, 1.1):
+            q = a + (b - a) * f / L
+            _ball(m, q[0], q[1], Z + 0.95, 0.65 * rnd.uniform(0.85, 1.15), leaf[rnd.integers(3)], None, 7, 5)
+    return F.poly(-H - 2.0, H + 2.0, -2.6, 1.0)
+
+
+# ------------------------------------- Fort Antoine to the Visitation ----
+# The pine wood on the Rock's north-east end, between Avenue de la
+# Quarantaine, Fort Antoine, the sea walk, the Pêcheurs car park and Place
+# de la Visitation (Avenue des Pins, Avenue de la Porte Neuve): a near
+# closed canopy of tall umbrella and Aleppo pines (Google 3D, 20 cm photo),
+# which the generic finder had turned into round leafy trees, and on the
+# east cliff tall pines standing out of the bare rock face (the LiDAR's
+# ledge shrubs, read as tall trees by the ground under the overhang).
+NE_WOOD = Polygon([(1056380.0, 6302584.0), (1056592.0, 6302663.0), (1056624.0, 6302650.0), (1056638.0, 6302631.0),
+                   (1056640.0, 6302571.5), (1056615.5, 6302533.3), (1056592.0, 6302529.0), (1056566.7, 6302541.8),
+                   (1056507.3, 6302507.8), (1056439.4, 6302499.3), (1056380.0, 6302486.6)])
+NE_WOOD_ZONE = None                        # NE_WOOD and the Rock's mapped woods (ne_wood_setup)
+
+
+def ne_wood_setup(ways):
+    global NE_WOOD_ZONE
+    near = box(1056100.0, 6302430.0, 1056720.0, 6302720.0)
+    woods = [Polygon(p_).buffer(0) for t, p_, c in ways
+             if c and len(p_) > 3 and t.get("natural") == "wood" and Polygon(p_).buffer(0).intersects(near)]
+    z = unary_union([NE_WOOD] + woods).intersection(near.buffer(150.0))
+    # (it takes over the Jardin des Pêcheurs' part of the Rock's gardens:
+    # rocher_trees() leaves it out)
+    z = z.difference(Point(*FORT_C).buffer(15.5)).difference(PECHE_DECK.buffer(1.0))
+    NE_WOOD_ZONE = z
+    return round(z.area)
+
+
+def ne_wood_trees(m, mns, mnt, ortho, fps, ways, stats):
+    """The wood's trees where the LiDAR canopy peaks: pines above 7 m,
+    small leafy trees (holm oaks, olives, carobs) below; none standing on
+    the roads or on the cliff faces (bushes there come from ne_scrub)."""
+    if NE_WOOD_ZONE is None:
+        return 0
+    rp, _ = _road_polys(ways)
+    x0, y0, x1, y1 = NE_WOOD_ZONE.bounds
+    roads = shapely.prepared.prep(unary_union([q for q in rp if q.intersects(box(x0, y0, x1, y1))] +
+                                              ([ROCHER_GARDEN_PATHS.buffer(0.8)] if ROCHER_GARDEN_PATHS is not None else [])
+                                              or [Polygon()]))
+    c0, c1 = max(int((x0 - X0) / RES) - 4, 0), min(int((x1 - X0) / RES) + 5, mnt.shape[1])
+    r0, r1 = max(int((Y1 - y1) / RES) - 4, 0), min(int((Y1 - y0) / RES) + 5, mnt.shape[0])
+    gy_, gx_ = np.gradient(ndimage.uniform_filter(np.nan_to_num(mnt[r0:r1, c0:c1], nan=0.0), size=5), RES)
+    slope = np.hypot(gx_, gy_)
+
+    def skip(x, y, h):
+        r, c = int((Y1 - y) / RES) - r0, int((x - X0) / RES) - c0
+        if not (0 <= r < slope.shape[0] and 0 <= c < slope.shape[1]):
+            return True
+        # (a trunk on a face steeper than 60°, or 50° on the bare east
+        # cliff over the sea walk: ledge growth, not a tree)
+        return bool(h > 4.5 and (slope[r, c] > 1.75 or (slope[r, c] > 1.2 and x > 1056585.0)))
+
+    def move(x, y):
+        p_ = Point(x, y)
+        if not roads.contains(p_):
+            return (x, y)
+        for rad_ in (1.5, 2.5, 3.5, 4.5):
+            ring = [(x + rad_ * math.cos(a_), y + rad_ * math.sin(a_)) for a_ in np.linspace(0, 2 * math.pi, 12, endpoint=False)]
+            ok = [q for q in ring if not roads.contains(Point(q)) and NE_WOOD_ZONE.contains(Point(q))]
+            if ok:
+                return ok[0]
+        return None
+
+    n_ = _zone_trees(m, NE_WOOD_ZONE, mns, mnt, ortho, fps, lambda h: "pine" if h > 7 else "broad", seed=89,
+                     skip=skip, move=move)
+    stats["ne_wood_trees"] = n_
+    return n_
+
+
+def peche_deck_trees(m, mns, mnt, ortho, fps, stats):
+    """The garden on the car park's roof: the two big umbrella pines by
+    the kiosks and the olive trees in the earth beds, from the LiDAR (the
+    cinema's screen and kiosks are not trees)."""
+    zone = PECHE_DECK.difference(cine_zone().buffer(1.0))
+    for c_, top_, wall_ in CINE_KIOSKS:
+        zone = zone.difference(Point(c_).buffer(4.0))
+    def skip(x, y, h):
+        # (the canopy over the deck's edge put trunks on the car park's
+        # walls: only on the deck and the garden)
+        z_ = mnt[int((Y1 - y) / RES), int((x - X0) / RES)]
+        return not (np.isfinite(z_) and z_ > CINE_Z - 1.0)
+
+    n_ = _zone_trees(m, zone, mns, mnt, ortho, fps, lambda h: "pine" if h > 6.5 else "olive", seed=97,
+                     hmax=11.0, rad_k=0.8, skip=skip)
+    stats["peche_deck_trees"] = n_
+    return n_
+
+
+# The sea walk at the foot of the east cliff, from the Pêcheurs yard to
+# Fort Antoine (OpenStreetMap 78144557, LiDAR 12.8 m falling to 11.0):
+# reddish paving, a parapet on the sea side and a tall dressed-stone wall
+# from it down to the rocks (Google 3D, Mapillary 2017 from the Fort).
+# The 3 m / 1 m ground had slumped it into the cliff's foot: no walk to see.
+SEA_WALK = [(1056609.9, 6302530.2), (1056612.2, 6302535.4), (1056614.5, 6302542.8), (1056615.3, 6302552.2),
+            (1056619.9, 6302558.9), (1056628.2, 6302563.4), (1056634.4, 6302567.4), (1056640.1, 6302574.9),
+            (1056640.8, 6302585.0), (1056638.7, 6302602.0), (1056636.0, 6302632.8), (1056637.3, 6302645.5)]
+SEA_WALK_W = 3.6
+SEA_WALK_SHIFT = -1.0                      # m: the walk's centre west of the mapped line (LiDAR's level ground)
+
+
+def sea_walk_line():
+    L = LineString(SEA_WALK)
+    return L.offset_curve(-SEA_WALK_SHIFT) if hasattr(L, "offset_curve") else L.parallel_offset(-SEA_WALK_SHIFT, "right")
+
+
+def sea_walk_z(x, y):
+    """The walk's level at (x, y): the LiDAR's ground along it, smoothed
+    (12.8 m at the yard, 11.0 m at the Fort)."""
+    L = LineString(SEA_WALK)
+    d = np.array([L.project(Point(a, b)) for a, b in zip(np.atleast_1d(x), np.atleast_1d(y))])
+    return 12.8 - 1.8 * np.clip((d - 8.0) / (L.length - 8.0), 0.0, 1.0)
+
+
+def sea_walk_ground(mnt):
+    """The walk's band laid at its level (the grid had sloped it down to
+    the rocks)."""
+    band = sea_walk_line().buffer(SEA_WALK_W / 2 + 0.4, cap_style=2)
+    x0, y0, x1, y1 = band.bounds
+    c0, c1 = max(int((x0 - X0) / RES), 0), min(int((x1 - X0) / RES) + 1, mnt.shape[1])
+    r0, r1 = max(int((Y1 - y1) / RES), 0), min(int((Y1 - y0) / RES) + 1, mnt.shape[0])
+    rr, cc = np.mgrid[r0:r1, c0:c1]
+    cx, cy = cell_xy(rr, cc)
+    out = mnt.copy()
+    sub = out[r0:r1, c0:c1]
+    k = contains_xy(band, cx, cy)
+    sub[k] = sea_walk_z(cx[k], cy[k])
+    out[r0:r1, c0:c1] = sub
+    return out
+
+
+def sea_walk(gm, m, mnt, stats):
+    mntR = Raster(mnt)
+    Lw = sea_walk_line()
+    band = Lw.buffer(SEA_WALK_W / 2, cap_style=2)
+    stats["sea_walk_pieces"] = _flat_slab(gm, band, lambda x, y: sea_walk_z(x, y) + 0.1)
+    stone = np.array(hexrgb("#d3cab8"), float)
+    cope = np.array(hexrgb("#e6e0d3"), float)
+    # The sea side is on the walk's right (east) going north.
+    edge = Lw.offset_curve(-SEA_WALK_W / 2) if hasattr(Lw, "offset_curve") else Lw.parallel_offset(SEA_WALK_W / 2, "right")
+    n_ = max(2, int(edge.length / 2.0))
+    P = np.array([edge.interpolate(edge.length * i / n_).coords[0] for i in range(n_ + 1)])
+    zt = sea_walk_z(P[:, 0], P[:, 1])
+    L_ = 0.0
+    for i in range(n_):
+        a, b = P[i], P[i + 1]
+        d = b - a
+        L = float(np.hypot(*d))
+        if L < 0.2:
+            continue
+        out = np.array([d[1], -d[0]]) / L                   # to the sea
+        q = (a + b) / 2 + out[None] * np.array([1.5, 2.5, 3.5, 4.5])[:, None]
+        zb = mntR.sample(q[:, 0], q[:, 1])
+        zf = float(np.nanmin(zb)) if np.isfinite(zb).any() else 0.5
+        zf = min(max(zf, -0.5), float(zt[i]) - 1.0)
+        z0 = float((zt[i] + zt[i + 1]) / 2)
+        Fw = Frame(m, a, d)                                  # t: to the sea
+        Fw.box(-0.03, L + 0.03, 0.0, 0.6, zf - 0.6, z0 + 1.0, stone, style=RUBBLE, uvm=0.45)   # wall and parapet
+        Fw.box(-0.04, L + 0.04, -0.06, 0.66, z0 + 1.0, z0 + 1.12, cope)                     # coping
+        L_ += L
+    stats["sea_walk_wall_m"] = round(L_)
+    return round(L_)
+
+
+NE_SHORE_BOX = (1056490.0, 6302385.0, 1056665.0, 6302640.0)
+# The little shingle cove under the walk's bend (20 cm photo, Google 3D).
+NE_COVE = Polygon([(1056615.0, 6302530.0), (1056622.0, 6302527.0), (1056630.0, 6302540.0), (1056632.5, 6302552.0),
+                   (1056626.0, 6302556.0), (1056619.0, 6302548.0)])
+NE_ROCKS = []                              # where ne_shore_rocks() put its blocks (for checks)
+
+
+def ne_shore_rocks(m, mnt, sea, stats):
+    """The rocky shore at the foot of the walls and cliffs, from the
+    Pêcheurs car park round to Fort Antoine: grey limestone blocks and
+    crags between the walls and the water (Google 3D, Mapillary from the
+    Fort), where the set had a smooth cream skirt."""
+    rnd = np.random.default_rng(101)
+    x0, y0, x1, y1 = NE_SHORE_BOX
+    avoid = unary_union([sea_walk_line().buffer(SEA_WALK_W / 2 + 0.7, cap_style=2), NE_COVE,
+                         LineString(PECHE_EDGE).buffer(1.9, cap_style=2),
+                         Point(*FORT_C).buffer(15.0), digue_frame().poly(-10.0, DIGUE_ROOT, -95.0, 30.0)])
+    avoid = shapely.prepared.prep(avoid)
+    cols = [np.array(hexrgb(c_), float) for c_ in ("#a29d93", "#958f86", "#b0aa9f", "#8a857d")]
+    # Low land along the water, and the first metre and a half of sea.
+    r0, r1 = int((Y1 - y1) / RES), int((Y1 - y0) / RES) + 1
+    c0, c1 = int((x0 - X0) / RES), int((x1 - X0) / RES) + 1
+    sw = sea[r0:r1, c0:c1]
+    zz = np.nan_to_num(mnt[r0:r1, c0:c1], nan=-1.0)
+    shore = (~sw & (zz < 3.2) & ndimage.binary_dilation(sw, iterations=16)) | (sw & ndimage.binary_dilation(~sw, iterations=3))
+    n_ = 0
+    for y in np.arange(y0, y1, 1.5):
+        for x in np.arange(x0, x1, 1.5):
+            xx, yy = x + rnd.uniform(-0.7, 0.7), y + rnd.uniform(-0.7, 0.7)
+            r, c = int((Y1 - yy) / RES) - r0, int((xx - X0) / RES) - c0
+            if not (0 <= r < shore.shape[0] and 0 <= c < shore.shape[1]) or not shore[r, c]:
+                continue
+            z = max(float(zz[r, c]), -0.3) if not sw[r, c] else -0.3
+            if rnd.random() < 0.15 or avoid.contains(Point(xx, yy)):
+                continue
+            rr = rnd.uniform(0.9, 2.1)
+            NE_ROCKS.append((xx, yy))
+            n_ += 1 if _lv_boulder(m, float(xx), float(yy), float(z) - 0.25 * rr, rr,
+                                   cols[rnd.integers(len(cols))] * rnd.uniform(0.9, 1.06), rnd) else 0
+    stats["ne_shore_rocks"] = n_
+    return n_
+
+
+
+# ----------------------------------------- Appontement Jules Soccal ----
+# The central jetty of Port Hercule ("Central T" until 2017, renamed after
+# the Monegasque poet Jules Soccal), off Quai Albert 1er by the Rainier III
+# pool: a long low building down its middle (LiDAR roof 9.2 m) with a
+# planted roof walk (planters, olive trees and shrubs, a timber deck), a
+# glazed ground floor behind slim white piers, a quay lane each side
+# (2.25 m: cars and gangways east, a narrow walk west), and at its end an
+# elongated octagonal pavilion (roof terrace 8.6 m) under an octagonal
+# glazed top (12.3 m), on a square platform. (Google 3D, 20 cm photo;
+# BD TOPO 2009013199 drew it as a 6.5 m block, which the set had made a
+# red Belle Époque building.)
+SOCCAL = "BATIMENT0000002009013199"
+SOC_O = (1056520.0, 6303114.0)              # the spine's root, on its axis
+SOC_U = (0.24667928, -0.96909717)           # s down the jetty (to the head); t to the west
+SOC_SPINE = (4.0, 120.0, -6.2, 6.5)         # s0, s1, t0, t1
+SOC_HEAD_C = (128.5, 3.9)                   # the pavilion's centre (s, t)
+SOC_QUAY = 2.25                             # m: the lanes (LiDAR)
+SOC_ROOF, SOC_HEAD_ROOF, SOC_TOP = 9.2, 8.6, 12.3
+SOC_DONE = []
+
+
+def _chamfer(s0, s1, t0, t1, c):
+    return [(s0 + c, t0), (s1 - c, t0), (s1, t0 + c), (s1, t1 - c), (s1 - c, t1), (s0 + c, t1), (s0, t1 - c), (s0, t0 + c)]
+
+
+def _prism(F, P, z0, z1, col, style=None, uvm=None, top=None):
+    """Upright walls round the (s, t) ring P (counter-clockwise in s, t),
+    and a flat top in colour top."""
+    for (a0, b0), (a1, b1) in zip(P, P[1:] + P[:1]):
+        L = math.hypot(a1 - a0, b1 - b0)
+        if L < 1e-3:
+            continue
+        n = ((b1 - b0) / L, -(a1 - a0) / L, 0.0)
+        F.quad((a0, b0, z0), (a1, b1, z0), (a1, b1, z1), (a0, b0, z1), col, n, style, uvm)
+    if top is not None:
+        _flat_poly(F.m, Polygon([F.xy(a, b) for a, b in P]).buffer(0), z1, top)
+
+
+def soccal(m, tm, mntR, stats):
+    F = Frame(m, SOC_O, SOC_U)
+    rnd = np.random.default_rng(113)
+    cream = np.array(hexrgb("#e4ddce"), float)
+    white = np.array(hexrgb("#f1efe9"), float)
+    glass = np.array(hexrgb("#3d4a52"), float)
+    dark = np.array(hexrgb("#2b3135"), float)
+    deck = np.array(hexrgb("#8b6c52"), float)
+    green = [np.array(hexrgb(c_), float) for c_ in ("#4b6a34", "#56763a", "#405e2e")]
+    q, R = SOC_QUAY, SOC_ROOF
+    s0, s1, t0, t1 = SOC_SPINE
+    # The spine: a glazed ground floor set back behind white piers, a
+    # cream upper floor with a band of windows, a planted parapet.
+    F.box(s0, s1, t0 + 1.2, t1 - 1.2, q, 5.6, glass, top=False)
+    for s_ in np.arange(s0 + 0.5, s1, 5.0):
+        for tt in (t0 + 0.25, t1 - 0.25):
+            F.box(s_ - 0.22, s_ + 0.22, tt - 0.22, tt + 0.22, q, 5.6, white, top=False)
+    F.box(s0, s1, t0, t1, 5.6, R - 0.6, cream)
+    for face, c in (("-t", t0), ("+t", t1)):
+        for k, s_ in enumerate(np.arange(s0 + 1.0, s1 - 1.0, 2.5)):
+            F.face_quad(face, c, s_ + 0.25, s_ + 2.25, 6.4, 7.9, glass * 1.1, out=0.03)
+    F.box(s0, s1, t0 - 0.15, t1 + 0.15, 5.45, 5.75, white)                       # floor band
+    # The roof walk: a timber deck down the middle between long planters.
+    F.box(s0 + 0.5, s1 - 0.5, -1.6, 1.6, R - 0.6, R - 0.5, deck, sides="")
+    for tt0, tt1 in ((t0, -1.7), (1.7, t1)):
+        F.box(s0, s1, tt0, tt1, R - 0.6, R, cream * 1.03)
+        for s_ in np.arange(s0 + 1.0, s1 - 0.5, 1.6):
+            c_ = F.xy(s_ + rnd.uniform(-0.3, 0.3), (tt0 + tt1) / 2 + rnd.uniform(-0.6, 0.6))
+            _ball(m, c_[0], c_[1], R + 0.25, 0.75 * rnd.uniform(0.8, 1.2), green[rnd.integers(3)], None, 7, 5)
+    # The root end: a half drum.
+    F.drum(s0, (t0 + t1) / 2, q, R - 0.6, (t1 - t0) / 2, cream, n=10, th0=math.pi / 2, th1=3 * math.pi / 2)
+    _flat_poly(m, Polygon([F.xy(s0 + (t1 - t0) / 2 * math.cos(a), (t0 + t1) / 2 + (t1 - t0) / 2 * math.sin(a))
+                           for a in np.linspace(math.pi / 2, 3 * math.pi / 2, 11)]).buffer(0), R - 0.6, cream * 1.03)
+    # Trees in the roof planters where the LiDAR sees them (over 10.3 m).
+    nt = 0
+    if SOC_MNS is not None:
+        A, (c0, r0) = SOC_MNS
+        for s_ in np.arange(s0 + 3.0, s1 - 2.0, 3.0):
+            for tt in (t0 + 2.4, t1 - 2.4):
+                x_, y_ = F.xy(s_, tt)
+                r, c = int((Y1 - y_) / RES) - r0, int((x_ - X0) / RES) - c0
+                h = float(np.nanmax(A[max(0, r - 2):r + 3, max(0, c - 2):c + 3])) - R
+                if 1.2 < h < 6.0:
+                    add_tree(tm, x_, y_, R, h + 0.6, float(np.clip(h * 0.6, 1.2, 2.4)), "olive", rnd)
+                    nt += 1
+    stats["soccal_roof_trees"] = nt
+    # The pavilion at the head: an elongated octagon, glazed ground floor,
+    # a cream upper storey with a window band, its roof terrace, and the
+    # glazed octagonal top with a white roof slab.
+    hs, ht = SOC_HEAD_C
+    ring = [(hs + a, ht + b) for a, b in _chamfer(-9.5, 9.5, -14.0, 14.0, 5.0)]
+    ring_in = [(hs + a, ht + b) for a, b in _chamfer(-8.7, 8.7, -13.2, 13.2, 4.6)]
+    _prism(F, ring_in, q, 5.4, glass)
+    for (a0, b0), (a1, b1) in zip(ring, ring[1:] + ring[:1]):
+        L = math.hypot(a1 - a0, b1 - b0)
+        for f in np.arange(0.0, 1.0001, 1.0 / max(1, round(L / 4.0))):
+            sa, tb = a0 + (a1 - a0) * f, b0 + (b1 - b0) * f
+            F.box(sa - 0.2, sa + 0.2, tb - 0.2, tb + 0.2, q, 5.4, white, top=False)
+    _prism(F, ring, 5.4, SOC_HEAD_ROOF, cream, top=cream * 0.98)
+    hb = [(hs + a, ht + b) for a, b in _chamfer(-9.7, 9.7, -14.2, 14.2, 5.1)]
+    _prism(F, hb, 5.3, 5.6, white, top=white)
+    _prism(F, hb, SOC_HEAD_ROOF, SOC_HEAD_ROOF + 0.9, cream * 1.04, top=None)         # parapet
+    for (a0, b0), (a1, b1) in zip(ring, ring[1:] + ring[:1]):
+        L = math.hypot(a1 - a0, b1 - b0)
+        nrm = ((b1 - b0) / L, -(a1 - a0) / L)
+        for f in np.arange(0.12, 0.9, 1.0 / max(1, round(L / 2.6))):
+            sa, tb = a0 + (a1 - a0) * f, b0 + (b1 - b0) * f
+            ds, dt = (a1 - a0) / L, (b1 - b0) / L
+            p0 = (sa + nrm[0] * 0.03, tb + nrm[1] * 0.03)
+            p1 = (p0[0] + ds * 1.7, p0[1] + dt * 1.7)
+            F.quad((*p0, 6.2), (*p1, 6.2), (*p1, 7.8), (*p0, 7.8), glass * 1.1, (nrm[0], nrm[1], 0.0))
+    top = [(hs + a, ht + b) for a, b in _chamfer(-4.6, 4.6, -6.8, 6.8, 2.4)]
+    _prism(F, top, SOC_HEAD_ROOF, SOC_TOP - 0.5, glass * 1.15)
+    for (a0, b0) in top:
+        F.box(a0 - 0.15, a0 + 0.15, b0 - 0.15, b0 + 0.15, SOC_HEAD_ROOF, SOC_TOP - 0.5, white, top=False)
+    topb = [(hs + a, ht + b) for a, b in _chamfer(-5.2, 5.2, -7.4, 7.4, 2.7)]
+    _prism(F, topb, SOC_TOP - 0.5, SOC_TOP, white, top=white)
+    stats["soccal"] = 1
+    return soccal_plan()
+
+
+def soccal_plan():
+    """The jetty's buildings in plan (the spine with its round root, the
+    head pavilion), for the building mask."""
+    F = Frame(None, SOC_O, SOC_U)
+    s0, s1, t0, t1 = SOC_SPINE
+    hs, ht = SOC_HEAD_C
+    sp = Polygon([F.xy(a, b) for a, b in [(s0, t0), (s1, t0), (s1, t1), (s0, t1)]])
+    root = Point(*F.xy(s0, (t0 + t1) / 2)).buffer((t1 - t0) / 2)
+    head = Polygon([F.xy(hs + a, ht + b) for a, b in _chamfer(-9.7, 9.7, -14.2, 14.2, 5.1)])
+    return orient(unary_union([sp, root, head]).buffer(0), 1.0)
+
+
+SOC_MNS = None                               # (LiDAR MNS crop round the jetty, (c0, r0)) for its roof trees
+
+
+def soccal_setup(mns):
+    global SOC_MNS
+    c0, c1 = int((1056495.0 - X0) / RES), int((1056580.0 - X0) / RES)
+    r0, r1 = int((Y1 - 6303135.0) / RES), int((Y1 - 6302950.0) / RES)
+    SOC_MNS = (np.array(mns[r0:r1, c0:c1]), (c0, r0))
 
 
 def prison(m, poly, mntR, stats):
@@ -16083,7 +16632,8 @@ def ne_scrub(m, mns, mnt, ortho_hi, bmask, ways, stats, step=2.5):
                        [LineString(p_).buffer(1.5) for t, p_, c in ways
                         if t.get("highway") in ("footway", "steps", "path", "pedestrian", "service") and not c
                         and len(p_) >= 2 and LineString(p_).intersects(box(x0, y0, x1, y1))] +
-                       [Point(*FORT_C).buffer(15.0), Polygon(ESP_YARD).buffer(3.0),
+                       [Point(*FORT_C).buffer(15.0), Polygon(ESP_YARD).buffer(3.0), cine_zone().buffer(1.0),
+                        sea_walk_line().buffer(SEA_WALK_W / 2 + 0.8),
                         digue_frame().poly(19.0, DIGUE_ROOT, -95.0, SOL_PROM_T)] or [Polygon()])
     keep = shapely.prepared.prep(keep)
     rnd = np.random.default_rng(71)
@@ -16174,7 +16724,8 @@ def rocher_gardens(gm, m, ways, pts, mnt, gz, stats):
     return nb
 
 
-def _zone_trees(m, zone, mns, mnt, ortho, fps, kindfn, hmax=24.0, rad_k=0.85, seed=31, clear=None):
+def _zone_trees(m, zone, mns, mnt, ortho, fps, kindfn, hmax=24.0, rad_k=0.85, seed=31, clear=None, skip=None,
+                move=None):
     """Trees where the LiDAR canopy peaks inside zone (buildings near it cut
     out; red awnings and canopies are not trees). kindfn(h) names the kind.
     clear: paths to keep in sight from above (no trunk on them, crowns
@@ -16203,6 +16754,18 @@ def _zone_trees(m, zone, mns, mnt, ortho, fps, kindfn, hmax=24.0, rad_k=0.85, se
         z = float(mnt[r0 + r, c0 + c])
         if not np.isfinite(z):
             continue
+        if skip is not None and skip(x, y, h):
+            continue
+        if move is not None:
+            # (a trunk the canopy puts on a road steps off it, the crown
+            # still over the road)
+            q_ = move(x, y)
+            if q_ is None:
+                continue
+            if q_ != (x, y):
+                x, y = q_
+                z_ = mnt[int((Y1 - y) / RES), int((x - X0) / RES)]
+                z = float(z_) if np.isfinite(z_) else z
         kind = kindfn(h)
         rad = rad * (0.9 if kind == "pine" else rad_k)
         if clear is not None:
@@ -16230,7 +16793,8 @@ def rocher_trees(m, mns, mnt, ortho, fps, stats):
         # The paths stay in sight from the air: no trunk on them, crowns
         # trimmed back over them (the LiDAR canopy closes over most of
         # them, so the garden read as one wood).
-        n_ += _zone_trees(m, ROCHER_GARDENS.difference(zone), mns, mnt, ortho, fps,
+        n_ += _zone_trees(m, ROCHER_GARDENS.difference(zone).difference(
+                              NE_WOOD_ZONE if NE_WOOD_ZONE is not None else Polygon()), mns, mnt, ortho, fps,
                           lambda h: "pine" if h > 6 else "broad", seed=53, clear=ROCHER_GARDEN_PATHS)
     stats["rocher_trees"] = n_
     return n_
@@ -23865,6 +24429,8 @@ def main():
     rampe_heights(mnt, ways)
     CONDA = condamine_setup(ways)
     ROCHER_GARDENS = rocher_gardens_setup(ways)
+    print("north-east pine wood…", ne_wood_setup(ways), "m2")
+    soccal_setup(mns)
     global JG
     JG = jg_setup(ways)
     if JG is not None:
@@ -24013,8 +24579,8 @@ def main():
     canopy = ndimage.zoom(canopy, 0.5, order=1)
     print("Fontvieille podiums…", podium_setup(ways, mnt_f))
     print("Grimaldi Forum esplanade…", gf_esp_setup(ways, mnt_f, fps), "m2 of esplanade and pavement")
-    gm, gz = ground_mesh(gf_ground(kj_ground(mcb_ground(jg_ground(larvotto_ground(peche_ground(qant_ground(yc_ground(esp_ground(solarium_ground(wq_ground(
-        heliport_ground(podium_ground(milano_mnt(mnt_ground)))))))))))))), sea)
+    gm, gz = ground_mesh(gf_ground(kj_ground(mcb_ground(jg_ground(larvotto_ground(sea_walk_ground(cine_ground(peche_ground(qant_ground(yc_ground(esp_ground(solarium_ground(wq_ground(
+        heliport_ground(podium_ground(milano_mnt(mnt_ground)))))))))))))))), sea)
     print("podium walls…", podium_walls(gm, bm, stats), "m")
     print("heliport…", heliport(gm, bm, ortho_hi, stats), "triangles of apron and paint")
     print("west quays…", wq_build(gm, bm, sea, stats), "m of quay wall")
@@ -24058,6 +24624,14 @@ def main():
     print("Quai Antoine 1er quay…", qant_quay(gm, bm, gz, stats), "gangways,", stats.get("qant_yard_boats"), "boats in the yard,",
           stats.get("qant_pitch"))
     print("north-east tip scrub…", ne_scrub(tm, mns, mnt_f, ortho_hi, bmask, ways, stats), "bushes")
+    cinema_ete(gm, bm, mnt_f, stats)
+    print("Cinéma d'été…", stats.get("cine_seats"), "seats,", stats.get("cine_wall_m"), "m of retaining wall")
+    print("Pêcheurs roof garden trees…", peche_deck_trees(tm, mns, mnt_f, ortho, fps, stats))
+    print("north-east pine wood trees…", ne_wood_trees(tm, mns, mnt_f, ortho, fps, ways, stats))
+    print("sea walk under the east cliff…", sea_walk(gm, bm, mnt_f, stats), "m of sea wall")
+    print("north-east shore rocks…", ne_shore_rocks(hm, mnt_f, sea, stats))
+    soccal(bm, tm, Raster(mnt_f), stats)
+    print("Appontement Jules Soccal…", stats.get("soccal_roof_trees"), "roof trees")
     print("Digue…", digue(bm, tm, Raster(mnt_f), stats), "trees,", stats.get("digue_m"), "m of breakwater")
     print("Esplanade des Pêcheurs…", esplanade_pecheurs(gm, bm, tm, stats), "terrace pieces,",
           {k: v for k, v in stats.items() if k.startswith("esp_")})
